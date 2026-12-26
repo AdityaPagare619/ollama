@@ -4,7 +4,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 const late = () => new Date().getHours() >= 23 || new Date().getHours() < 5;
 
 // Hello is what a new chat shows over the message box, which has text in it:
-// the carrot, and beside it what it says. They make way for the commands.
+// the carrot at its left end, and what it says in the middle, or over from
+// there where there's no room. They make way for the commands.
 export function Hello({
   text,
   says,
@@ -15,9 +16,11 @@ export function Hello({
   incognito?: boolean;
 }) {
   return (
-    <div className="absolute right-5 bottom-full left-7 flex cursor-default items-end gap-3.5 in-[:has(>[role=listbox])]:hidden">
+    <div className="absolute inset-x-7 bottom-full flex cursor-default items-end in-[:has(>[role=listbox])]:hidden">
       <Carrot text={text} disguised={incognito} />
-      <div className={`min-w-0 ${incognito ? "mb-1.5" : "mb-1"}`}>{says}</div>
+      <div className="mb-5 ml-3.5 min-w-0 flex-auto text-center">{says}</div>
+      {/* As much room as the carrot takes, while there is any. */}
+      <div className="w-16 shrink-[99999]" />
     </div>
   );
 }

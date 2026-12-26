@@ -506,7 +506,7 @@ function Newer({ or }: { or?: ReactNode }) {
   };
   return (
     <div
-      className={`flex items-center gap-2 whitespace-nowrap ${or ? "h-7 text-[15px] text-ink" : "absolute bottom-[calc(100%+8px)] left-1/2 max-w-full -translate-x-1/2 animate-rise cursor-default float rounded-full py-1 pr-1.5 pl-3 text-[12.5px] text-text2"}`}
+      className={`flex items-center gap-2 whitespace-nowrap ${or ? "h-7 justify-center text-[15px] text-ink" : "absolute bottom-[calc(100%+8px)] left-1/2 max-w-full -translate-x-1/2 animate-rise cursor-default float rounded-full py-1 pr-1.5 pl-3 text-[12.5px] text-text2"}`}
     >
       <span className="truncate">A newer {modelName(model)} is available</span>
       <button
