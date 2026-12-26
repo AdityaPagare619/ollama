@@ -40,9 +40,10 @@ func (s *Stats) add(m *api.Metrics) {
 	s.Total += m.TotalDuration.Milliseconds()
 }
 
-// request is the last request for the reply an end block closes, as JSON. It's
-// made from the chat's history, as the model would be sent it now: with these
-// prefs, today's instructions, and as much of long outputs as is kept.
+// request is the request one of the person's messages began a reply with, or the
+// last one for the reply an end block closes, as JSON. It's made from the chat's
+// history, as the model would be sent it now: with these prefs, today's
+// instructions, and as much of long outputs as is kept.
 func (cs *chats) request(ctx context.Context, id, block string, p Prefs) (string, error) {
 	cs.mu.Lock()
 	v := cs.views[id]
@@ -52,10 +53,15 @@ func (cs *chats) request(ctx context.Context, id, block string, p Prefs) (string
 	}
 	if at < 0 {
 		cs.mu.Unlock()
-		return "", errors.New("that reply isn't there anymore")
+		return "", errors.New("that message isn't there anymore")
+	}
+	if v.blocks[at].Kind == "user" {
+		at++
 	}
 	c := v.info
-	c.Model = cmp.Or(v.blocks[at].Model, c.Model)
+	if n := slices.IndexFunc(v.blocks[at:], func(b Block) bool { return b.Kind == "end" }); n >= 0 {
+		c.Model = cmp.Or(v.blocks[at+n].Model, c.Model)
+	}
 	kept := toChat(c, v.blocks[:at])
 	cs.mu.Unlock()
 

@@ -336,9 +336,10 @@ func TestUnfinished(t *testing.T) {
 	}
 }
 
-// TestRequest checks the request a reply came from can be had from the chat's
-// history as it was sent, but for the calls' IDs and what fits it to the model's
-// window, and how the reply went, after the app starts again too.
+// TestRequest checks the request a message began, or a reply came from, can be
+// had from the chat's history as it was sent, but for the calls' IDs and what
+// fits it to the model's window, and how the reply went, after the app starts
+// again too.
 func TestRequest(t *testing.T) {
 	fake := &model{command: "echo ran-it", evals: 7}
 	ts := httptest.NewServer(fake)
@@ -356,7 +357,9 @@ func TestRequest(t *testing.T) {
 		req.Options, req.Truncate, req.Shift = nil, nil, nil
 		req.Stream = nil
 		data, _ := json.MarshalIndent(req, "", "  ")
-		return regexp.MustCompile(`"(call|kept)_\d+"`).ReplaceAllString(string(data), `"id"`)
+		// Output is kept as it shows, without Windows's line ends.
+		text := strings.ReplaceAll(string(data), `\r\n`, `\n`)
+		return regexp.MustCompile(`"(call|kept)_\d+"`).ReplaceAllString(text, `"id"`)
 	}
 	sent := map[string]string{}
 	for i, text := range []string{"first", "run it"} {
@@ -372,6 +375,9 @@ func TestRequest(t *testing.T) {
 			t.Errorf("%s: stats = %+v", text, end.Stats)
 		}
 		sent[end.ID] = plain(fake.last())
+		// The person's message has the first one.
+		asked := slices.IndexFunc(snap.Blocks, func(b Block) bool { return b.Kind == "user" && b.Text == text })
+		sent[snap.Blocks[asked].ID] = plain(fake.requests[len(fake.requests)-requests])
 	}
 	check := func() {
 		t.Helper()

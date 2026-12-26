@@ -346,6 +346,7 @@ const Said = memo(function Said({
             >
               <Icon name="pencil" size={11.5} />
             </button>
+            <CopyRequest chat={chat} block={b.id} />
             {b.text?.trim() && <CopyButton text={b.text} />}
           </span>
           {edited && (
@@ -631,10 +632,11 @@ const BlockView = memo(function BlockView({
               className={`absolute top-0.5 -left-1.5 flex items-center text-[12px] whitespace-nowrap text-muted has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100 ${hot ? "" : "opacity-0"}`}
             >
               {said && <CopyButton text={said} />}
-              <ForDevelopers
+              <CopyRequest
                 chat={typeof chat === "string" ? chat : chat.id}
-                block={b}
+                block={b.id}
               />
+              <ReplyDetails block={b} />
               <span
                 className="px-1.5"
                 title={[
@@ -659,66 +661,68 @@ const BlockView = memo(function BlockView({
   }
 });
 
-// ForDevelopers is, in developer mode, a button that copies the request a reply
-// came from, and one that shows how it went, if that's known.
-function ForDevelopers({ chat, block: b }: { chat: string; block: Block }) {
+// CopyRequest is, in developer mode, a button that copies the request a message
+// began, or a reply came from.
+function CopyRequest({ chat, block }: { chat: string; block: string }) {
+  if (!useStore((s) => s.app?.prefs.developer)) return null;
+  return (
+    <CopyButton
+      icon="curlybraces"
+      label="Copy request as JSON"
+      text={() =>
+        call<string>("chat.request", { id: chat, block }).catch((err) => {
+          toast(err);
+          throw err;
+        })
+      }
+    />
+  );
+}
+
+// ReplyDetails is, in developer mode, a button that shows how a reply went, if
+// that's known.
+function ReplyDetails({ block: b }: { block: Block }) {
   const on = useStore((s) => s.app?.prefs.developer);
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const card = useRef<HTMLDivElement>(null);
   usePlace(card, () => button.current, "below start", open);
-  if (!on) return null;
   const s = b.stats;
+  if (!on || !s) return null;
   const n = (v: number) => v.toLocaleString();
   const time = (ms: number) =>
     ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
   const speed = (tokens?: number, ms?: number) =>
     tokens && ms ? `${n(Math.round((tokens * 1000) / ms))} tokens/s` : "";
-  const rows =
-    s &&
+  const rows = [
+    ["Model", b.model],
+    ["Requests", s.requests > 1 && n(s.requests)],
+    ["Input", s.prompt && `${n(s.prompt)} tokens`],
+    ["Cached", s.cached && `${n(s.cached)} tokens`],
+    ["Output", s.reply && `${n(s.reply)} tokens`],
     [
-      ["Model", b.model],
-      ["Requests", s.requests > 1 && n(s.requests)],
-      ["Input", s.prompt && `${n(s.prompt)} tokens`],
-      ["Cached", s.cached && `${n(s.cached)} tokens`],
-      ["Output", s.reply && `${n(s.reply)} tokens`],
-      [
-        "Input speed",
-        speed(Math.max(0, (s.prompt ?? 0) - (s.cached ?? 0)), s.promptTime),
-      ],
-      ["Output speed", speed(s.reply, s.replyTime)],
-      ["Load time", s.load && time(s.load)],
-      ["Total time", s.total && time(s.total)],
-      ["Stop reason", s.reason],
-    ].filter(([, v]) => v);
+      "Input speed",
+      speed(Math.max(0, (s.prompt ?? 0) - (s.cached ?? 0)), s.promptTime),
+    ],
+    ["Output speed", speed(s.reply, s.replyTime)],
+    ["Load time", s.load && time(s.load)],
+    ["Total time", s.total && time(s.total)],
+    ["Stop reason", s.reason],
+  ].filter(([, v]) => v);
   return (
     <>
-      <CopyButton
-        icon="curlybraces"
-        label="Copy request as JSON"
-        text={() =>
-          call<string>("chat.request", { id: chat, block: b.id }).catch(
-            (err) => {
-              toast(err);
-              throw err;
-            },
-          )
-        }
-      />
-      {rows && (
-        <button
-          ref={button}
-          type="button"
-          title="Reply details"
-          aria-label="Reply details"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          className={`grid size-6 place-items-center rounded-[6px] hover:bg-hover hover:text-ink ${open ? "bg-hover text-ink" : ""}`}
-        >
-          <Icon name="info.circle" size={12.5} />
-        </button>
-      )}
-      {rows && open && (
+      <button
+        ref={button}
+        type="button"
+        title="Reply details"
+        aria-label="Reply details"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className={`grid size-6 place-items-center rounded-[6px] hover:bg-hover hover:text-ink ${open ? "bg-hover text-ink" : ""}`}
+      >
+        <Icon name="info.circle" size={12.5} />
+      </button>
+      {open && (
         <Layer onClose={() => setOpen(false)}>
           <div
             ref={card}
