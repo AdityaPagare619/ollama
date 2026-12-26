@@ -84,8 +84,11 @@ export default function App() {
   }, [developer]);
 
   return (
+    // Going incognito, the window fades to black. Windows' title bar can't, so
+    // there it's black at once, and so is leaving, where only the sidebar would
+    // fade.
     <div
-      className={`fixed inset-0 flex overflow-hidden transition-colors duration-300 ${incognito ? "bg-black" : ""}`}
+      className={`fixed inset-0 flex overflow-hidden ${incognito ? "bg-black" : ""} ${incognito && !windows ? "transition-colors duration-300" : ""}`}
     >
       {/* This strip is the Mac's title bar: it moves the window. It ends
           where the panel does, whose own top moves the window too. */}
