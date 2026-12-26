@@ -496,7 +496,16 @@ func (w *pageWindow) applyTheme() {
 		dark, caption = 1, 0
 	}
 	w.setAttribute(dwmwaUseImmersiveDarkMode, dark)
-	w.setAttribute(dwmwaCaptionColor, caption)
+	if err := w.setAttribute(dwmwaCaptionColor, caption); err != nil {
+		// Windows 10 goes light or dark, but draws the title bar again only as
+		// the window becomes active or not.
+		active := uintptr(0)
+		if w.active {
+			active = 1
+		}
+		procSendMessageW.Call(uintptr(w.hwnd), wmNCActivate, 1-active, 0)
+		procSendMessageW.Call(uintptr(w.hwnd), wmNCActivate, active, 0)
+	}
 	w.setCaptionText()
 
 	if w.controller == nil {
@@ -535,10 +544,10 @@ func (w *pageWindow) setCaptionText() {
 	w.setAttribute(dwmwaTextColor, text)
 }
 
-// setAttribute sets one of DWM's window attributes, quietly failing where
-// Windows doesn't have it.
-func (w *pageWindow) setAttribute(attribute, value uint32) {
-	windows.DwmSetWindowAttribute(w.hwnd, attribute, unsafe.Pointer(&value), 4)
+// setAttribute sets one of DWM's window attributes, which fails where Windows
+// doesn't have it.
+func (w *pageWindow) setAttribute(attribute, value uint32) error {
+	return windows.DwmSetWindowAttribute(w.hwnd, attribute, unsafe.Pointer(&value), 4)
 }
 
 // darkMode reports whether the window is in dark mode: as the person chose, or
@@ -1157,6 +1166,7 @@ const (
 	wmSettingChange    = 0x001a
 	wmGetMinMaxInfo    = 0x0024
 	wmSetIcon          = 0x0080
+	wmNCActivate       = 0x0086
 	wmTimer            = 0x0113
 	wmExitSizeMove     = 0x0232
 	wmDPIChanged       = 0x02e0
