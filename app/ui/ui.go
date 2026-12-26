@@ -220,6 +220,8 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 		Model    string  `json:"model"`
 		Prefs    *Prefs  `json:"prefs"`
 		Ollama   *Ollama `json:"ollama"`
+		// API is whose API to write a request for.
+		API string `json:"api"`
 		// N is which of a message's files.
 		N int `json:"n"`
 		// Files come with a message.
@@ -310,7 +312,11 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 		if _, err := s.open(a.ID); err != nil {
 			return nil, err
 		}
-		return s.chats.request(ctx, a.ID, a.Block, s.prefs(ctx))
+		req, err := s.chats.request(ctx, a.ID, a.Block, s.prefs(ctx))
+		if err != nil {
+			return nil, err
+		}
+		return codeFor(req, a.API)
 	case "chat.mark":
 		if _, err := s.open(a.ID); err != nil {
 			return nil, err

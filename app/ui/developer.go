@@ -5,7 +5,6 @@ package ui
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 
@@ -41,10 +40,10 @@ func (s *Stats) add(m *api.Metrics) {
 }
 
 // request is the request one of the person's messages began a reply with, or the
-// last one for the reply an end block closes, as JSON. It's made from the chat's
-// history, as the model would be sent it now: with these prefs, today's
-// instructions, and as much of long outputs as is kept.
-func (cs *chats) request(ctx context.Context, id, block string, p Prefs) (string, error) {
+// last one for the reply an end block closes. It's made from the chat's history,
+// as the model would be sent it now: with these prefs, today's instructions, and
+// as much of long outputs as is kept.
+func (cs *chats) request(ctx context.Context, id, block string, p Prefs) (*api.ChatRequest, error) {
 	cs.mu.Lock()
 	v := cs.views[id]
 	at := -1
@@ -53,7 +52,7 @@ func (cs *chats) request(ctx context.Context, id, block string, p Prefs) (string
 	}
 	if at < 0 {
 		cs.mu.Unlock()
-		return "", errors.New("that message isn't there anymore")
+		return nil, errors.New("that message isn't there anymore")
 	}
 	if v.blocks[at].Kind == "user" {
 		at++
@@ -67,9 +66,9 @@ func (cs *chats) request(ctx context.Context, id, block string, p Prefs) (string
 
 	s, opts, _, err := cs.setUp(ctx, c, keeper{cs, v, &turn{p: p}})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	req := api.ChatRequest{Model: opts.Model, Think: opts.Think, Options: map[string]any{}}
+	req := &api.ChatRequest{Model: opts.Model, Think: opts.Think, Options: map[string]any{}}
 	if s.Tools != nil {
 		req.Tools = s.Tools.Tools()
 	}
@@ -82,6 +81,5 @@ func (cs *chats) request(ctx context.Context, id, block string, p Prefs) (string
 		messages[i].Images = onWhite(messages[i].Images)
 	}
 	req.Messages = append([]api.Message{{Role: "system", Content: opts.SystemPrompt}}, messages...)
-	data, err := json.MarshalIndent(req, "", "  ")
-	return string(data), err
+	return req, nil
 }

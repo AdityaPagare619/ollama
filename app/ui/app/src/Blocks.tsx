@@ -32,7 +32,6 @@ import {
   signIn,
   skipWeb,
   startEditing,
-  toast,
   unedit,
   useKept,
   useStore,
@@ -329,7 +328,7 @@ const Said = memo(function Said({
         <div className="absolute top-0 right-0 flex items-center pt-0.5 text-[12px] whitespace-nowrap text-muted">
           <span
             data-aside
-            className="flex items-center opacity-0 group-hover:opacity-100 has-[:focus-visible]:opacity-100"
+            className="flex items-center opacity-0 group-hover:opacity-100 has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100"
           >
             <span
               className="px-1.5"
@@ -346,7 +345,7 @@ const Said = memo(function Said({
             >
               <Icon name="pencil" size={11.5} />
             </button>
-            <CopyRequest chat={chat} block={b.id} />
+            <RequestButton block={b.id} />
             {b.text?.trim() && <CopyButton text={b.text} />}
           </span>
           {edited && (
@@ -632,10 +631,7 @@ const BlockView = memo(function BlockView({
               className={`absolute top-0.5 -left-1.5 flex items-center text-[12px] whitespace-nowrap text-muted has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100 ${hot ? "" : "opacity-0"}`}
             >
               {said && <CopyButton text={said} />}
-              <CopyRequest
-                chat={typeof chat === "string" ? chat : chat.id}
-                block={b.id}
-              />
+              <RequestButton block={b.id} />
               <ReplyDetails block={b} />
               <span
                 className="px-1.5"
@@ -661,21 +657,23 @@ const BlockView = memo(function BlockView({
   }
 });
 
-// CopyRequest is, in developer mode, a button that copies the request a message
-// began, or a reply came from.
-function CopyRequest({ chat, block }: { chat: string; block: string }) {
-  if (!useStore((s) => s.app?.prefs.developer)) return null;
+// RequestButton is, in developer mode, a button that shows the request a message
+// began, or a reply came from, beside the chat, or puts it away.
+function RequestButton({ block }: { block: string }) {
+  const on = useStore((s) => s.app?.prefs.developer);
+  const open = useStore((s) => s.panel === "request" && s.reply === block);
+  if (!on) return null;
   return (
-    <CopyButton
-      icon="curlybraces"
-      label="Copy request as JSON"
-      text={() =>
-        call<string>("chat.request", { id: chat, block }).catch((err) => {
-          toast(err);
-          throw err;
-        })
-      }
-    />
+    <button
+      type="button"
+      title="API request"
+      aria-label="API request"
+      aria-expanded={open}
+      onClick={() => (open ? showPanel(null) : showPanel("request", block))}
+      className={`grid size-6 place-items-center rounded-[6px] hover:bg-hover hover:text-ink ${open ? "bg-hover text-ink" : ""}`}
+    >
+      <Icon name="curlybraces" size={11.5} />
+    </button>
   );
 }
 

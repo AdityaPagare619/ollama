@@ -16,7 +16,14 @@ import { Keys, named } from "./Keys";
 import { Models } from "./Models";
 import { aside } from "./motion";
 import { Settings } from "./Settings";
-import { Environment, Side, begun, hasPlaces, toggleSide } from "./Side";
+import {
+  Environment,
+  Side,
+  begun,
+  hasPlaces,
+  toggleSide,
+  withPanel,
+} from "./Side";
 import { Sidebar, toolsWidth } from "./Sidebar";
 import {
   agentMode,
@@ -63,7 +70,7 @@ export default function App() {
   const incognito = useStore(
     (s) => s.page === "chat" && !!s.open?.chat.incognito,
   );
-  const panel = useStore((s) => !!s.panel && !!begun(s));
+  const panel = useStore((s) => !!withPanel(s));
   const wide = useStore((s) => s.wide) && panel;
   useWindowKeys();
   // What the window opens with is just there: what would slide or fade into
@@ -463,7 +470,7 @@ function Room() {
     const chat = begun(s);
     return !!chat && hasPlaces(chat) && !s.panel && s.environment;
   });
-  const panel = useStore((s) => (begun(s) ? s.panel : null));
+  const panel = useStore((s) => (withPanel(s) ? s.panel : null));
   const wide = useStore((s) => s.wide);
   const page = useStore((s) => s.page);
   const incognito = useStore((s) => !!s.open?.chat.incognito);

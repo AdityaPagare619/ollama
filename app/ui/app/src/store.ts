@@ -92,7 +92,7 @@ export type State = {
   // panel is what the panel beside a chat shows, or null while it's away,
   // and reply is the end of the reply whose changes it shows, or null for
   // the whole chat's. wide says it covers the chat.
-  panel: "changes" | null;
+  panel: "changes" | "request" | null;
   reply: string | null;
   wide: boolean;
   // keys says the list of hotkeys shows.
@@ -544,7 +544,10 @@ export async function openChat(id: string, fromTrail = false) {
       at = trail.length - 1;
     }
     set({ open: snap, page: "chat", search: null, trail, at, editing: null });
-    if (was?.id !== id) set({ reply: null });
+    if (was?.id !== id) {
+      set({ reply: null });
+      if (state.panel === "request") showPanel(null);
+    }
     see([snap.chat]);
     for (const e of held) apply(e);
     // An incognito chat goes once another's open.
@@ -808,7 +811,8 @@ export function reveal(id: string, path = "") {
 }
 
 // showPanel shows something in the panel beside a chat, or with null, puts
-// it away. reply is the end of the reply whose changes to show.
+// it away. reply is the end of the reply whose changes or request to show, or
+// the message that began one.
 export function showPanel(panel: State["panel"], reply: string | null = null) {
   set({ panel, reply, wide: !!panel && state.wide });
 }

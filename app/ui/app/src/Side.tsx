@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -11,6 +12,7 @@ import { named } from "./Keys";
 import {
   agentMode,
   get,
+  gigabytes,
   reveal,
   showPanel,
   toggleEnvironment,
@@ -20,9 +22,10 @@ import {
   widen,
   type State,
 } from "./store";
-import type { Changed, Changes, Summary } from "./types";
+import type { Changed, Changes, Code, Summary } from "./types";
+import { Highlight } from "./Highlight";
 import { folderName } from "./Pickers";
-import { Icon, drag, tilde } from "./ui";
+import { Choice, CopyButton, Icon, drag, tilde } from "./ui";
 
 // What's beside a chat, at the right: a short list of where
 // it works, and the panel that opens in its place with what changed, each
@@ -38,6 +41,15 @@ export const begun = (s: State) =>
   !s.open.chat.incognito
     ? s.open.chat
     : undefined;
+
+// withPanel is the chat the panel is beside, if it's out: with what changed, or
+// in developer mode, a request.
+export const withPanel = (s: State) => {
+  if (s.panel !== "request") return s.panel ? begun(s) : undefined;
+  return s.app?.prefs.developer && s.page === "chat" && s.reply
+    ? s.open?.chat
+    : undefined;
+};
 
 // toggleSide closes what's at the right, or opens it: the card, or with no
 // room for it beside the chat, or nothing to say in it, the panel.
@@ -198,14 +210,18 @@ function Place({
 // Side is the panel, as wide as the person drags it, or in the chat's place.
 // Its top moves the window, as the rest of the window's top does.
 export function Side() {
-  const chat = useStore(begun);
+  const chat = useStore(withPanel);
   const panel = useStore((s) => s.panel);
+  const reply = useStore((s) => s.reply);
   const wide = useStore((s) => s.wide);
+  const [api, setAPI] = useState(
+    () => (localStorage.getItem(apiKey) ?? "ollama") as API,
+  );
   const [width, setWidth] = useState(
     () => Number(localStorage.getItem(widthKey)) || 440,
   );
   const box = useRef<HTMLElement>(null);
-  if (!panel || !chat) return null;
+  if (!chat) return null;
   return (
     <aside
       ref={box}
@@ -231,9 +247,23 @@ export function Side() {
           className="flex shrink-0 items-center gap-1 px-2 pt-1 pb-2"
           {...drag}
         >
-          <span className="pointer-events-none flex-1 pl-2 text-[13px] font-semibold">
-            Changes
-          </span>
+          {panel === "request" ? (
+            <div className="flex flex-1 pt-1 pl-1">
+              <Choice
+                label="API"
+                options={apis}
+                value={api}
+                onChange={(api) => {
+                  localStorage.setItem(apiKey, api);
+                  setAPI(api);
+                }}
+              />
+            </div>
+          ) : (
+            <span className="pointer-events-none flex-1 pl-2 text-[13px] font-semibold">
+              Changes
+            </span>
+          )}
           <PanelButton
             icon={
               wide
@@ -249,11 +279,81 @@ export function Side() {
             onClick={() => showPanel(null)}
           />
         </div>
-        <Files chat={chat} />
+        {panel === "request" ? (
+          <Request chat={chat.id} block={reply!} api={api} />
+        ) : (
+          <Files chat={chat} />
+        )}
       </div>
     </aside>
   );
 }
+
+const apiKey = "api";
+const apis = { ollama: "Ollama", openai: "OpenAI", anthropic: "Anthropic" };
+type API = keyof typeof apis;
+
+// Request is a reply's request as one of the APIs takes it. What was asked for
+// last stays until the next is here, so nothing flashes.
+function Request({
+  chat,
+  block,
+  api,
+}: {
+  chat: string;
+  block: string;
+  api: API;
+}) {
+  const [code, setCode] = useState<Code>();
+  const [problem, setProblem] = useState("");
+  useEffect(() => {
+    let gone = false;
+    call<Code>("chat.request", { id: chat, block, api })
+      .then((c) => {
+        if (gone) return;
+        setCode(c);
+        setProblem("");
+      })
+      .catch((err) => !gone && setProblem(String(err?.message ?? err)));
+    return () => {
+      gone = true;
+    };
+  }, [chat, block, api]);
+  const shown = useMemo(() => brief(code?.body ?? ""), [code]);
+  if (problem)
+    return <div className="px-4 pt-1 text-[13px] text-muted">{problem}</div>;
+  if (!code) return null;
+  return (
+    <>
+      <div className="flex shrink-0 items-center gap-2 pr-2 pb-1.5 pl-4 font-mono text-[12px]">
+        <span className="min-w-0 flex-1 truncate text-muted select-text">
+          <span className="text-ink">POST</span> {code.url}
+        </span>
+        <CopyButton text={code.body} />
+      </div>
+      <div className="md min-h-0 flex-1 overflow-y-auto" key={code.url + block}>
+        <pre className="overflow-visible rounded-none border-0 bg-transparent px-4 pt-1 pb-4 whitespace-pre-wrap [overflow-wrap:anywhere]">
+          <code className="text-[12px]/[18px]">
+            {shown.length > 100_000 ? (
+              shown
+            ) : (
+              <Highlight code={shown} language="json" />
+            )}
+          </code>
+        </pre>
+      </div>
+    </>
+  );
+}
+
+// brief is a request with only the start of its pictures. Copying it has them
+// whole.
+const brief = (body: string) =>
+  body.replace(
+    /"(data:[^",]{1,60},)?([A-Za-z0-9+/]{300,}={0,2})"/g,
+    (_, type = "", data: string) =>
+      `"${type}${data.slice(0, 24)}\u2026 (${gigabytes(data.length * 0.75)})"`,
+  );
 
 function PanelButton({
   icon,

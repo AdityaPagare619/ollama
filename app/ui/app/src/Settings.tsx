@@ -15,7 +15,7 @@ import {
   autoWorks,
 } from "./store";
 import type { Ollama } from "./types";
-import { Avatar, Page, Pill, Switch, Tag } from "./ui";
+import { Avatar, Choice, Page, Pill, Switch, Tag } from "./ui";
 import { Drawn } from "./icons";
 
 // lengths are the context lengths to choose from. 0 is the server's own, by
@@ -250,7 +250,7 @@ export function Settings() {
             <Row
               icon="curlybraces"
               label="Developer mode"
-              detail="Copy the API request behind each reply, and see its tokens, speed and stop reason."
+              detail="See the API request behind each reply, and its tokens, speed and stop reason."
               control={
                 <Switch
                   label="Developer mode"
@@ -410,40 +410,6 @@ function Row({
         {children && <div className="mt-2">{children}</div>}
       </div>
       {control && <div className="shrink-0 pt-0.5">{control}</div>}
-    </div>
-  );
-}
-
-// Choice is a few options side by side, with the one chosen in grey.
-function Choice<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-}: {
-  label: string;
-  options: Record<T, string>;
-  value: T;
-  onChange(v: T): void;
-}) {
-  return (
-    <div
-      role="radiogroup"
-      aria-label={label}
-      className="flex rounded-full border border-line2 p-[2px] text-[13px]/[22px]"
-    >
-      {(Object.keys(options) as T[]).map((v) => (
-        <button
-          key={v}
-          type="button"
-          role="radio"
-          aria-checked={v === value}
-          onClick={() => v !== value && onChange(v)}
-          className={`rounded-full px-3 ${v === value ? "bg-active text-ink" : "text-muted hover:text-ink"}`}
-        >
-          {options[v]}
-        </button>
-      ))}
     </div>
   );
 }

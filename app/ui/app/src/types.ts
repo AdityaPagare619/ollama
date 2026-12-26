@@ -52,6 +52,9 @@ export type Block = {
   stats?: Stats;
 };
 
+// Code is a request as an API takes it (ui.Code).
+export type Code = { url: string; body: string };
+
 // Times are in milliseconds.
 export type Stats = {
   requests: number;

@@ -103,25 +103,14 @@ export function copy(text: string) {
   });
 }
 
-// copyLater copies text that's on its way. The clipboard is asked for at once, as
-// it's only given to a click.
-const copyLater = (text: Promise<string>) =>
-  navigator.clipboard.write([
-    new ClipboardItem({
-      "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })),
-    }),
-  ]);
-
 // CopyButton copies text, and says it did with a check mark for a moment.
 export function CopyButton({
   text,
   label = "Copy",
-  icon = "square.on.square",
   className = "",
 }: {
-  text: string | (() => string | Promise<string>);
+  text: string | (() => string);
   label?: string;
-  icon?: string;
   className?: string;
 }) {
   const [copied, setCopied] = useState(false);
@@ -136,24 +125,51 @@ export function CopyButton({
       title={copied ? "Copied" : label}
       aria-label={copied ? "Copied" : label}
       onClick={() => {
-        const what = typeof text === "string" ? text : text();
-        if (typeof what === "string") {
-          copy(what);
-          setCopied(true);
-        } else
-          copyLater(what).then(
-            () => setCopied(true),
-            () => {},
-          );
+        copy(typeof text === "string" ? text : text());
+        setCopied(true);
       }}
       className={`grid size-6 place-items-center rounded-[6px] text-muted hover:bg-hover hover:text-ink ${className}`}
     >
       <Icon
-        name={copied ? "checkmark" : icon}
+        name={copied ? "checkmark" : "square.on.square"}
         size={11.5}
         weight={copied ? "semibold" : "regular"}
       />
     </button>
+  );
+}
+
+// Choice is a few options side by side, with the one chosen in grey.
+export function Choice<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+}: {
+  label: string;
+  options: Record<T, string>;
+  value: T;
+  onChange(v: T): void;
+}) {
+  return (
+    <div
+      role="radiogroup"
+      aria-label={label}
+      className="flex rounded-full border border-line2 p-[2px] text-[13px]/[22px]"
+    >
+      {(Object.keys(options) as T[]).map((v) => (
+        <button
+          key={v}
+          type="button"
+          role="radio"
+          aria-checked={v === value}
+          onClick={() => v !== value && onChange(v)}
+          className={`rounded-full px-3 ${v === value ? "bg-active text-ink" : "text-muted hover:text-ink"}`}
+        >
+          {options[v]}
+        </button>
+      ))}
+    </div>
   );
 }
 

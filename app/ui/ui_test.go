@@ -382,7 +382,7 @@ func TestRequest(t *testing.T) {
 	check := func() {
 		t.Helper()
 		for block, want := range sent {
-			got := plain(handle[string](t, s, "chat.request", map[string]string{"id": id, "block": block}))
+			got := plain(handle[Code](t, s, "chat.request", map[string]string{"id": id, "block": block}).Body)
 			if diff := cmp.Diff(strings.Split(want, "\n"), strings.Split(got, "\n")); diff != "" {
 				t.Errorf("request (-want +got):\n%s", diff)
 			}
@@ -406,7 +406,7 @@ func TestRequest(t *testing.T) {
 	p.Agent = false
 	handle[any](t, s, "prefs.set", map[string]any{"prefs": p})
 	var req api.ChatRequest
-	json.Unmarshal([]byte(handle[string](t, s, "chat.request", map[string]string{"id": id, "block": now[len(now)-1].ID})), &req)
+	json.Unmarshal([]byte(handle[Code](t, s, "chat.request", map[string]string{"id": id, "block": now[len(now)-1].ID}).Body), &req)
 	if last := req.Messages[len(req.Messages)-1]; last.Role != "user" || !strings.Contains(last.Content, "ran-it") || len(req.Tools) != 0 {
 		t.Errorf("without tools, it ends with %+v", last)
 	}
