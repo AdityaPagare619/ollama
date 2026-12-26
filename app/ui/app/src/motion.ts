@@ -11,27 +11,64 @@ export const still = () => reduced.matches || document.hidden;
 const ease = (name: string) =>
   getComputedStyle(document.documentElement).getPropertyValue(`--ease-${name}`);
 
+// spring has el go from how it was to how it is, on one of those: at says how
+// it looks with how much is left, from 1 to 0. Each step is a keyframe, as
+// WebKit draws what's eased by linear() itself, at 60 frames a second, and
+// leaves the rest to the display, at up to 120. That takes a layer each, so a
+// list's rows are quicker left to WebKit.
+function spring(
+  el: HTMLElement,
+  name: string,
+  duration: number,
+  at: (left: number) => Keyframe,
+) {
+  // It holds still for a moment first, as it has already begun by the time the
+  // display has it, and would start with a jump.
+  const wait = 32;
+  const steps = ease(name).match(/[\d.]+/g)!;
+  const frames = steps.map((step) => at(1 - Number(step)));
+  frames[0].offset = wait / (wait + duration);
+  return el.animate([at(1), ...frames], wait + duration);
+}
+
+const fromY = (by: number) => (left: number) => ({
+  transform: `translateY(${by * left}px)`,
+});
+
+// useSlide has el slide up or down from where it was as its place changes. It
+// goes from wherever it's got to, and is just there after another page. It's
+// moved by translate, as aside moves it by transform.
+export function useSlide(el: RefObject<HTMLElement | null>, place: unknown) {
+  const s = useRef<{ place: unknown; foot?: number; run?: Animation }>({
+    place,
+  }).current;
+  if (s.place !== place) {
+    const at = el.current?.getBoundingClientRect();
+    s.place = place;
+    s.foot = at?.height ? at.bottom : undefined;
+  }
+  useLayoutEffect(() => {
+    const { foot } = s;
+    s.foot = undefined;
+    if (foot === undefined || still()) return;
+    s.run?.cancel();
+    const by = foot - el.current!.getBoundingClientRect().bottom;
+    s.run = spring(el.current!, "card", 300, (left) => ({
+      translate: `0 ${by * left}px`,
+    }));
+  }, [place]);
+}
+
 // lift has a message rise out of the message box to its place, with what's
 // above it moving up to make room. moved is how far that already went.
 export function lift(thread: HTMLElement, message: HTMLElement, moved: number) {
   const box = document.querySelector("[data-pill]")?.getBoundingClientRect();
   if (still() || !box) return;
-  const how = { duration: 440, easing: ease("pane") };
   // Coming back from far up, it's just there.
   const up = moved > 0 && moved < 600 ? moved : 0;
-  if (up) {
-    thread.animate(
-      [{ transform: `translateY(${up}px)` }, { transform: "none" }],
-      how,
-    );
-  }
+  if (up) spring(thread, "pane", 440, fromY(up));
   const rest = box.top + 8 - message.getBoundingClientRect().top;
-  if (rest > 0) {
-    message.animate(
-      [{ transform: `translateY(${rest}px)` }, { transform: "none" }],
-      how,
-    );
-  }
+  if (rest > 0) spring(message, "pane", 440, fromY(rest));
 }
 
 // changed is where a message was on screen as it was sent again, changed, and
@@ -53,10 +90,7 @@ export function glide(thread: HTMLElement, message: HTMLElement) {
   gliding.run?.cancel();
   const by = changed.top - message.getBoundingClientRect().top;
   if (still() || !by) return;
-  gliding.run = thread.animate(
-    [{ transform: `translateY(${by}px)` }, { transform: "none" }],
-    { duration: 320, easing: ease("pane") },
-  );
+  gliding.run = spring(thread, "pane", 320, fromY(by));
   gliding.run.currentTime = sofar;
 }
 
@@ -69,16 +103,24 @@ export function hold() {
   held.top = held.line?.getBoundingClientRect().top ?? 0;
 }
 
-// aside slides what's in the middle of the window over from where it was,
-// as something opens or closes beside it.
-export function aside(root: HTMLElement, by: number) {
-  if (still() || !by) return;
-  for (const el of root.querySelectorAll("[data-beside]")) {
-    el.animate([{ transform: `translateX(${by}px)` }, { transform: "none" }], {
-      duration: 320,
-      easing: ease("pane"),
-    });
-  }
+// aside slides what's in the middle of the window over from where it was, as
+// something opens or closes beside it, along with what goes where the sidebar
+// ends (data-edge). fit makes the room, and says how far the middle moved.
+export function aside(root: HTMLElement, fit: () => number) {
+  const all = (what: string) => [...root.querySelectorAll<HTMLElement>(what)];
+  const edges = all("[data-edge]").map((el) => ({ el, was: el.offsetLeft }));
+  const middle = fit();
+  if (still()) return;
+  const slide = (el: HTMLElement, by: number) => {
+    if (!by) return;
+    // One that's still on its way goes on from there.
+    const from = by + new DOMMatrix(getComputedStyle(el).transform).m41;
+    spring(el, "pane", 320, (left) => ({
+      transform: `translateX(${from * left}px)`,
+    }));
+  };
+  for (const { el, was } of edges) slide(el, was - el.offsetLeft);
+  for (const el of all("[data-beside]")) slide(el, middle);
 }
 
 // useGlide has the rows of a list that stay, as others go, slide to where they
@@ -116,7 +158,7 @@ export function glideDown(
   all: HTMLElement,
   f: { on: boolean; top: number; frame: number },
 ): number {
-  const { k, c } = spring(0.3, 1);
+  const { k, c } = pull(0.3, 1);
   let [y, v, last] = [el.scrollTop, 0, performance.now()];
   const step = (now: number) => {
     const bottom = lowest(el, all);
@@ -142,7 +184,7 @@ export function glideDown(
   return requestAnimationFrame(step);
 }
 
-const spring = (response: number, damping: number) => ({
+const pull = (response: number, damping: number) => ({
   k: ((2 * Math.PI) / response) ** 2,
   c: (4 * Math.PI * damping) / response,
 });
@@ -205,5 +247,5 @@ export function useStretch(
 }
 
 const edge = () => ({ x: 0, v: 0, to: 0, k: 0, c: 0 });
-const front = spring(0.22, 0.8);
-const behind = spring(0.3, 0.86);
+const front = pull(0.22, 0.8);
+const behind = pull(0.3, 0.86);

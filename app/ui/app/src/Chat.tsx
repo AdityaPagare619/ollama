@@ -8,7 +8,16 @@ import {
 import { CloudAsk, DownloadAsk } from "./Ask";
 import { Thread } from "./Blocks";
 import { Composer } from "./Composer";
-import { changed, glide, glideDown, held, lift, lowest, still } from "./motion";
+import {
+  changed,
+  glide,
+  glideDown,
+  held,
+  lift,
+  lowest,
+  still,
+  useSlide,
+} from "./motion";
 import { blank, landed, useStore } from "./store";
 import { Veils } from "./ui";
 
@@ -32,6 +41,7 @@ export function Chat() {
   const content = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
   const composer = useRef<HTMLFormElement>(null);
+  useSlide(composer, quiet);
   const follow = useRef({
     on: true,
     top: 0,

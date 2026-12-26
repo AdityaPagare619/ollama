@@ -38,8 +38,6 @@
   --font-mono:
     "Ollama Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
-  /* How long what's beside something takes to make room for it. */
-  --pane: 0.32s;
   /* The middle of the window's top row: its own buttons on a Mac
      (window_darwin.m), which stay put as the page zooms, the sidebar's, the
      chat's name, and the header of what's at the right. --bar is how tall the

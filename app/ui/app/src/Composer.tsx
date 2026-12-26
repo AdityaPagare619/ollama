@@ -238,7 +238,7 @@ export function Composer({
           submit();
         }}
         data-beside
-        className={`beside pointer-events-none absolute inset-x-0 z-[5] flex flex-col items-center pb-2 [--inset:24px] transition-[bottom] duration-300 ease-card *:pointer-events-auto ${centered ? "bottom-[calc(50%-60px)]" : "bottom-0"}`}
+        className={`beside pointer-events-none absolute inset-x-0 z-[5] flex flex-col items-center pb-2 [--inset:24px] *:pointer-events-auto ${centered ? "bottom-[calc(50%-60px)]" : "bottom-0"}`}
       >
         <WaitingPill scroller={scroller} />
         {!!open?.queued?.length && (

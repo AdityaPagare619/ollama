@@ -140,7 +140,10 @@ export function ChatTitle() {
   const name = useName(chat);
   if (!chat) return null;
   return (
-    <div className="title-row pointer-events-none absolute right-[calc(var(--panel)+110px)] left-(--title) z-10 flex h-7 items-center transition-[left] duration-[var(--pane)] ease-pane *:pointer-events-auto in-[[data-roomy]]:right-[calc(var(--panel)+250px)]">
+    <div
+      data-edge
+      className="title-row pointer-events-none absolute right-[calc(var(--panel)+110px)] left-(--title) z-10 flex h-7 items-center *:pointer-events-auto in-[[data-roomy]]:right-[calc(var(--panel)+250px)]"
+    >
       {naming ? (
         <RenameBox
           chat={chat}

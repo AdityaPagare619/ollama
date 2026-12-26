@@ -107,9 +107,13 @@ export default function App() {
         className={`@container relative isolate flex min-w-0 flex-1 ${incognito ? "mx-1.5 mt-[calc(var(--row)+22px)] mb-1.5 overflow-hidden rounded-[12px] bg-page" : ""}`}
       >
         {/* The page's white, from where the sidebar ends, with the line
-            between them. It slides as the sidebar opens and closes. */}
+            between them. It slides as the sidebar opens and closes, and its
+            shadow fills what's right of it then. */}
         {!incognito && (
-          <div className="absolute inset-y-0 right-0 left-[calc(var(--edge,0px)-1px)] -z-1 border-l border-line2 bg-page transition-[left] duration-[var(--pane)] ease-pane" />
+          <div
+            data-edge
+            className="absolute inset-y-0 right-0 left-[calc(var(--edge,0px)-1px)] -z-1 border-l border-line2 bg-page shadow-[480px_0_var(--color-page)]"
+          />
         )}
         <Activity mode={page === "chat" ? "visible" : "hidden"}>
           <section
@@ -396,7 +400,7 @@ function Toolbar() {
           onClick={() => go(1)}
         />
       </div>
-      <div className="title-row absolute left-(--new) z-[33] transition-[left] duration-[var(--pane)] ease-pane">
+      <div data-edge className="title-row absolute left-(--new) z-[33]">
         <Tool icon="plus" label="New chat" hotkey="⌘N" onClick={newChat} />
       </div>
     </div>
@@ -502,9 +506,8 @@ function Room() {
   // What opens or closes beside the chat slides it over. Resizing the window
   // or dragging an edge doesn't.
   useLayoutEffect(() => {
-    const by = fit();
-    const dragging = document.documentElement.hasAttribute("data-resizing");
-    if (!dragging) aside(root(), by);
+    if (document.documentElement.hasAttribute("data-resizing")) fit();
+    else aside(root(), fit);
   }, [shown, beside, panel, wide, page, incognito, full]);
   const latest = useRef(fit);
   latest.current = fit;

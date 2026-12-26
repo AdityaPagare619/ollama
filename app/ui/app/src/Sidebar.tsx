@@ -113,7 +113,7 @@ export function Sidebar() {
       aria-label="Sidebar"
       inert={!open}
       style={{ width: "var(--sidebar)" }}
-      className={`absolute inset-y-0 left-0 z-[32] flex flex-col ease-out max-[700px]:bg-side in-[[data-over]]:border-r in-[[data-over]]:border-line2 in-[[data-over]]:bg-side in-[[data-over]]:shadow-[6px_0_24px_rgba(0,0,0,0.08)] ${open ? "transition-[opacity,translate] delay-50 duration-200 max-[700px]:delay-0 max-[700px]:duration-100" : "invisible -translate-x-3 opacity-0 transition-[opacity,translate,visibility] duration-120"}`}
+      className={`absolute inset-y-0 left-0 z-[32] flex flex-col ease-out max-[700px]:bg-side in-[[data-over]]:border-r in-[[data-over]]:border-line2 in-[[data-over]]:bg-side in-[[data-over]]:shadow-[6px_0_24px_rgba(0,0,0,0.08)] ${open ? "transition-[opacity,translate] delay-80 duration-200 max-[700px]:delay-0 max-[700px]:duration-100" : "invisible -translate-x-3 opacity-0 transition-[opacity,translate,visibility] duration-120"}`}
     >
       <div className="relative h-[calc(var(--row)+22px)] shrink-0" {...drag}>
         <button
