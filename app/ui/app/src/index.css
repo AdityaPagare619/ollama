@@ -573,6 +573,10 @@
     0 0,
     100% 0;
   mask-repeat: no-repeat;
+  /* The scroll bar's strip at the left too, on macOS before 15.2. */
+  @supports not (scrollbar-gutter: stable) {
+    border-left: 10px solid transparent;
+  }
 }
 
 /* Windows has a title bar of its own above the page. */

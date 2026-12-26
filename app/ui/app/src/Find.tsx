@@ -173,8 +173,8 @@ const found = {
 
 // roots are what's showing: the chat and the panel beside it, or a page.
 function roots(): Element[] {
-  const all = [...document.querySelectorAll("[data-find]")].filter((r) =>
-    r.checkVisibility(),
+  const all = [...document.querySelectorAll("[data-find]")].filter(
+    (r) => r.getClientRects().length > 0,
   );
   return all.length ? all : [document.body];
 }

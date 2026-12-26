@@ -12,7 +12,7 @@ import { ChatMenu, RenameBox } from "./ChatTitle";
 import { focusComposer } from "./Composer";
 import { named } from "./Keys";
 import { Layer, Panel, Row as Item, Rule } from "./Menu";
-import { useStretch } from "./motion";
+import { ease, useStretch } from "./motion";
 import { openFind } from "./Find";
 import {
   get,
@@ -556,9 +556,7 @@ function useListMotion(list: RefObject<HTMLElement | null>, quiet: boolean) {
     const was = tops.current;
     tops.current = now;
     if (!was || quiet || reduceMotion.matches) return;
-    const style = getComputedStyle(el);
-    const pane = style.getPropertyValue("--ease-pane") || "ease-out";
-    const arrive = style.getPropertyValue("--ease-arrive") || "ease-out";
+    const [pane, arrive] = [ease("pane"), ease("arrive")];
     rows.forEach((row) => {
       const id = row.dataset.row!;
       const before = was.get(id);

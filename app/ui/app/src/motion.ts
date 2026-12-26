@@ -7,9 +7,12 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 export const still = () => reduced.matches || document.hidden;
 
-// ease is one of index.css's springs.
-const ease = (name: string) =>
+// curve is one of index.css's springs, and ease what animate takes for it: the
+// web view of macOS before 14.2 doesn't know linear(), and animate would throw.
+const curve = (name: string) =>
   getComputedStyle(document.documentElement).getPropertyValue(`--ease-${name}`);
+const linear = CSS.supports("transition-timing-function", "linear(0, 1)");
+export const ease = (name: string) => (linear ? curve(name) : "ease-out");
 
 // spring has el go from how it was to how it is, on one of those: at says how
 // it looks with how much is left, from 1 to 0. Each step is a keyframe, as
@@ -25,7 +28,7 @@ function spring(
   // It holds still for a moment first, as it has already begun by the time the
   // display has it, and would start with a jump.
   const wait = 32;
-  const steps = ease(name).match(/[\d.]+/g)!;
+  const steps = curve(name).match(/[\d.]+/g)!;
   const frames = steps.map((step) => at(1 - Number(step)));
   frames[0].offset = wait / (wait + duration);
   return el.animate([at(1), ...frames], wait + duration);
