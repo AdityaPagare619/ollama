@@ -31,6 +31,8 @@ type Prefs struct {
 	Mode      string `json:"mode"`
 	WebSearch bool   `json:"webSearch"`
 	Agent     bool   `json:"agent"`
+	// Developer shows what each reply sent, and how it went.
+	Developer bool `json:"developer"`
 	// Appearance is light or dark, or empty for the computer's own.
 	Appearance string `json:"appearance"`
 }
@@ -117,11 +119,13 @@ func (s *Server) saved() Prefs {
 		var saved struct {
 			Mode       string `json:"mode"`
 			Appearance string `json:"appearance"`
+			Developer  bool   `json:"developer"`
 		}
 		if json.Unmarshal(data, &saved) == nil {
 			if saved.Mode == "ask" || saved.Mode == "auto" {
 				p.Mode = saved.Mode
 			}
+			p.Developer = saved.Developer
 			if saved.Appearance == "light" || saved.Appearance == "dark" {
 				p.Appearance = saved.Appearance
 			}
@@ -170,7 +174,7 @@ func (s *Server) setPrefs(p Prefs) error {
 	if data, err := s.Store.ChatSettings(); err == nil && len(data) > 0 {
 		json.Unmarshal(data, &saved)
 	}
-	saved["mode"], saved["appearance"] = p.Mode, p.Appearance
+	saved["mode"], saved["appearance"], saved["developer"] = p.Mode, p.Appearance, p.Developer
 	data, err := json.Marshal(saved)
 	if err != nil {
 		return err

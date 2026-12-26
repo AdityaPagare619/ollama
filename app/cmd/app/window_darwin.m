@@ -366,9 +366,19 @@ static const CGFloat TrafficLightsX = 20, TrafficLightsY = 17;
     return [url.scheme isEqualToString:PageScheme] && [url.host isEqualToString:PageHost];
 }
 
+// tick sets a menu item's check mark, if the page said whether it's on.
+static void tick(NSInteger tag, id on) {
+    if (![on isKindOfClass:[NSNumber class]]) {
+        return;
+    }
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+        [top.submenu itemWithTag:tag].state = [on boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+}
+
 // Messages from the page are operations, answered through replyHandler.
 // The window answers its own: dragging the window, zooming it, what the page
-// shows (window.view: thinking, for the View menu), and how big the page is
+// shows (window.view, for the menus), and how big the page is
 // (window.scale, which sets it if given a factor and says what it is).
 - (void)userContentController:(WKUserContentController *)controller
       didReceiveScriptMessage:(WKScriptMessage *)message
@@ -391,18 +401,11 @@ static const CGFloat TrafficLightsX = 20, TrafficLightsY = 17;
         replyHandler(nil, nil);
         return;
     }
-    // The page says what it shows, so the View menu can tick it.
+    // The page says what it shows, so the menus can tick it.
     if ([op isEqualToString:@"window.view"]) {
         NSDictionary *args = [body[@"args"] isKindOfClass:[NSDictionary class]] ? body[@"args"] : nil;
-        NSNumber *thinking = [args[@"thinking"] isKindOfClass:[NSNumber class]] ? args[@"thinking"] : nil;
-        if (thinking != nil) {
-            for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
-                NSMenuItem *item = [top.submenu itemWithTag:ShowThinkingMenuTag];
-                if (item != nil) {
-                    item.state = thinking.boolValue ? NSControlStateValueOn : NSControlStateValueOff;
-                }
-            }
-        }
+        tick(ShowThinkingMenuTag, args[@"thinking"]);
+        tick(DeveloperModeMenuTag, args[@"developer"]);
         replyHandler(nil, nil);
         return;
     }

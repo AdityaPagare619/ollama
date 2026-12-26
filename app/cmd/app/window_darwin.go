@@ -133,7 +133,7 @@ func pageAsset(name *C.char, length *C.int, contentType **C.char) unsafe.Pointer
 }
 
 // toggleView turns one of the page's view options on or off, by name, as
-// the View menu does.
+// the menus do.
 //
 //export toggleView
 func toggleView(name *C.char) {

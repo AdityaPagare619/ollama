@@ -306,6 +306,11 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 		return nil, nil
 	case "chat.export":
 		return s.export(a.ID)
+	case "chat.request":
+		if _, err := s.open(a.ID); err != nil {
+			return nil, err
+		}
+		return s.chats.request(ctx, a.ID, a.Block, s.prefs(ctx))
 	case "chat.mark":
 		if _, err := s.open(a.ID); err != nil {
 			return nil, err

@@ -13,12 +13,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/ollama/ollama/agent/tools"
 	"github.com/ollama/ollama/api"
@@ -40,6 +44,8 @@ type model struct {
 	vision atomic.Bool
 	// loaded is the context length it's loaded with, or 0 if it isn't.
 	loaded atomic.Int64
+	// evals is how many tokens it says a reply took, if it does.
+	evals int
 }
 
 // shell is what the tool that runs commands goes by here.
@@ -90,7 +96,7 @@ func (m *model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.mu.Unlock()
 	if last := req.Messages[len(req.Messages)-1]; command != "" && last.Role == "user" && strings.Contains(last.Content, "run it") {
 		call, _ := json.Marshal(map[string]any{"id": "call_1", "function": map[string]any{"name": shell, "arguments": map[string]any{"command": command}}})
-		fmt.Fprintf(w, `{"model":"fake","message":{"role":"assistant","content":"","tool_calls":[%s]},"done":true,"done_reason":"stop"}`+"\n", call)
+		fmt.Fprintf(w, `{"model":"fake","message":{"role":"assistant","content":"","tool_calls":[%s]},"done":true,"done_reason":"stop","eval_count":%d}`+"\n", call, m.evals)
 		return
 	}
 	if last := req.Messages[len(req.Messages)-1]; last.Role == "user" && strings.HasPrefix(last.Content, "write ") {
@@ -117,7 +123,7 @@ func (m *model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fmt.Fprintln(w, `{"model":"fake","message":{"role":"assistant","content":"Hello from the model."},"done":false}`)
-	fmt.Fprintln(w, `{"model":"fake","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}`)
+	fmt.Fprintf(w, `{"model":"fake","message":{"role":"assistant","content":""},"done":true,"done_reason":"stop","eval_count":%d}`+"\n", m.evals)
 }
 
 func (m *model) last() string {
@@ -327,6 +333,76 @@ func TestUnfinished(t *testing.T) {
 	}
 	if b := snap.Blocks[len(snap.Blocks)-2]; b.Kind != "notice" || !strings.Contains(b.Text, "ran out of room") {
 		t.Errorf("a reply that ran out of room ends with %+v", snap.Blocks)
+	}
+}
+
+// TestRequest checks the request a reply came from can be had from the chat's
+// history as it was sent, but for the calls' IDs and what fits it to the model's
+// window, and how the reply went, after the app starts again too.
+func TestRequest(t *testing.T) {
+	fake := &model{command: "echo ran-it", evals: 7}
+	ts := httptest.NewServer(fake)
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	path := filepath.Join(t.TempDir(), "db.sqlite")
+	s := newServer(t, path)
+	id := handle[Summary](t, s, "chat.new", nil).ID
+	plain := func(request string) string {
+		var req api.ChatRequest
+		if err := json.Unmarshal([]byte(request), &req); err != nil {
+			t.Fatal(err)
+		}
+		// These fit it to the model's window.
+		req.Options, req.Truncate, req.Shift = nil, nil, nil
+		req.Stream = nil
+		data, _ := json.MarshalIndent(req, "", "  ")
+		return regexp.MustCompile(`"(call|kept)_\d+"`).ReplaceAllString(string(data), `"id"`)
+	}
+	sent := map[string]string{}
+	for i, text := range []string{"first", "run it"} {
+		requests := i + 1
+		handle[any](t, s, "chat.send", map[string]any{"id": id, "text": text})
+		if requests == 2 {
+			b := waitFor(t, s, id, func(b Block) bool { return b.State == "waiting" })
+			handle[any](t, s, "chat.approve", map[string]any{"id": id, "block": b.ID, "allow": true})
+		}
+		snap := waitDone(t, s, id)
+		end := snap.Blocks[len(snap.Blocks)-1]
+		if end.Stats == nil || end.Stats.Requests != requests || end.Stats.Reply != 7*requests || end.Stats.Reason != "stop" {
+			t.Errorf("%s: stats = %+v", text, end.Stats)
+		}
+		sent[end.ID] = plain(fake.last())
+	}
+	check := func() {
+		t.Helper()
+		for block, want := range sent {
+			got := plain(handle[string](t, s, "chat.request", map[string]string{"id": id, "block": block}))
+			if diff := cmp.Diff(strings.Split(want, "\n"), strings.Split(got, "\n")); diff != "" {
+				t.Errorf("request (-want +got):\n%s", diff)
+			}
+		}
+	}
+	check()
+	was := handle[Snapshot](t, s, "chat.open", map[string]string{"id": id}).Blocks
+	s.Close()
+	s = newServer(t, path)
+	defer s.Close()
+	now := handle[Snapshot](t, s, "chat.open", map[string]string{"id": id}).Blocks
+	for i, b := range now {
+		if b.Kind == "end" && !reflect.DeepEqual(b.Stats, was[i].Stats) {
+			t.Errorf("stats = %+v, want %+v", b.Stats, was[i].Stats)
+		}
+	}
+	check()
+
+	// Without its tools, a request still ends with what it's for.
+	p := s.prefs(t.Context())
+	p.Agent = false
+	handle[any](t, s, "prefs.set", map[string]any{"prefs": p})
+	var req api.ChatRequest
+	json.Unmarshal([]byte(handle[string](t, s, "chat.request", map[string]string{"id": id, "block": now[len(now)-1].ID})), &req)
+	if last := req.Messages[len(req.Messages)-1]; last.Role != "user" || !strings.Contains(last.Content, "ran-it") || len(req.Tools) != 0 {
+		t.Errorf("without tools, it ends with %+v", last)
 	}
 }
 

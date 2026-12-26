@@ -39,12 +39,14 @@ void pageCall(long call, char *message);
 // bytes and the content type.
 void *pageAsset(char *path, int *length, char **contentType);
 // toggleView turns one of the page's view options on or off, by name, as
-// the View menu does: thinking shows the model's thinking, and sidebar,
-// changes and keys what they name.
+// the menus do: thinking shows the model's thinking, developer is developer
+// mode, and sidebar, changes and keys are what they name.
 void toggleView(char *name);
 
-// ShowThinkingMenuTag tags View > Show Thinking, which the page ticks.
+// These tag View > Show Thinking and Help > Developer Mode, which the page
+// ticks.
 #define ShowThinkingMenuTag 7101
+#define DeveloperModeMenuTag 7102
 
 // From app_darwin.m.
 

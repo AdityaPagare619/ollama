@@ -1,0 +1,81 @@
+//go:build windows || darwin
+
+package ui
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+
+	"github.com/ollama/ollama/api"
+)
+
+// Stats are how a reply went, for developer mode. A reply that used tools took
+// several requests, and these are of all of them. Times are in milliseconds.
+type Stats struct {
+	Requests int `json:"requests"`
+	// Reason is why the last one stopped, as the API says it.
+	Reason     string `json:"reason,omitempty"`
+	Prompt     int    `json:"prompt,omitempty"`
+	Cached     int    `json:"cached,omitempty"`
+	Reply      int    `json:"reply,omitempty"`
+	Load       int64  `json:"load,omitempty"`
+	PromptTime int64  `json:"promptTime,omitempty"`
+	ReplyTime  int64  `json:"replyTime,omitempty"`
+	Total      int64  `json:"total,omitempty"`
+}
+
+func (s *Stats) add(m *api.Metrics) {
+	s.Requests++
+	s.Prompt += m.PromptEvalCount
+	if m.PromptEvalCachedCount != nil {
+		s.Cached += *m.PromptEvalCachedCount
+	}
+	s.Reply += m.EvalCount
+	s.Load += m.LoadDuration.Milliseconds()
+	s.PromptTime += m.PromptEvalDuration.Milliseconds()
+	s.ReplyTime += m.EvalDuration.Milliseconds()
+	s.Total += m.TotalDuration.Milliseconds()
+}
+
+// request is the last request for the reply an end block closes, as JSON. It's
+// made from the chat's history, as the model would be sent it now: with these
+// prefs, today's instructions, and as much of long outputs as is kept.
+func (cs *chats) request(ctx context.Context, id, block string, p Prefs) (string, error) {
+	cs.mu.Lock()
+	v := cs.views[id]
+	at := -1
+	if v != nil {
+		at = slices.IndexFunc(v.blocks, func(b Block) bool { return b.ID == block })
+	}
+	if at < 0 {
+		cs.mu.Unlock()
+		return "", errors.New("that reply isn't there anymore")
+	}
+	c := v.info
+	c.Model = cmp.Or(v.blocks[at].Model, c.Model)
+	kept := toChat(c, v.blocks[:at])
+	cs.mu.Unlock()
+
+	s, opts, _, err := cs.setUp(ctx, c, keeper{cs, v, &turn{p: p}})
+	if err != nil {
+		return "", err
+	}
+	req := api.ChatRequest{Model: opts.Model, Think: opts.Think, Options: map[string]any{}}
+	if s.Tools != nil {
+		req.Tools = s.Tools.Tools()
+	}
+	messages := recalled(earlier(kept.Messages), req.Tools)
+	// It ends with what the reply answers.
+	for n := len(messages) - 1; n >= 0 && messages[n].Role == "assistant" && len(messages[n].ToolCalls) == 0; n-- {
+		messages = messages[:n]
+	}
+	for i := range messages {
+		messages[i].Images = onWhite(messages[i].Images)
+	}
+	req.Messages = append([]api.Message{{Role: "system", Content: opts.SystemPrompt}}, messages...)
+	data, err := json.MarshalIndent(req, "", "  ")
+	return string(data), err
+}

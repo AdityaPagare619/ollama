@@ -29,7 +29,8 @@ import (
 //   - text and thinking: an assistant message's content or thinking
 //   - tool: an assistant message with one tool call, whose result holds the
 //     call's state, output and patch
-//   - error, notice and end: messages with those roles
+//   - error, notice and end: messages with those roles, an end's result
+//     holding its stats
 //
 // Chats from before have assistant messages with tool calls, followed by
 // tool messages with what each call returned.
@@ -221,6 +222,10 @@ func toChat(c chat, blocks []Block) store.Chat {
 			}
 		case "notice":
 			m.ToolResult = raw(toolResult{State: b.State, Output: b.Output, Kept: b.kept})
+		case "end":
+			if b.Stats != nil {
+				m.ToolResult = raw(b.Stats)
+			}
 		}
 		chat.Messages = append(chat.Messages, m)
 	}
@@ -340,7 +345,11 @@ func toBlocks(messages []store.Message, web pages) []Block {
 			}
 			add(b, at)
 		case "end":
-			add(Block{Kind: "end", Model: m.Model, Local: m.Model != "" && !catalog.IsCloud(m.Model)}, at)
+			b := Block{Kind: "end", Model: m.Model, Local: m.Model != "" && !catalog.IsCloud(m.Model)}
+			if m.ToolResult != nil {
+				json.Unmarshal(*m.ToolResult, &b.Stats)
+			}
+			add(b, at)
 		case store.CutRole:
 			if n := len(blocks); n > 0 && blocks[n-1].Text == restarted {
 				add(Block{Kind: "error", Text: cutOff}, at)

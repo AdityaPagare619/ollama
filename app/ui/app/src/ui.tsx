@@ -103,14 +103,25 @@ export function copy(text: string) {
   });
 }
 
+// copyLater copies text that's on its way. The clipboard is asked for at once, as
+// it's only given to a click.
+const copyLater = (text: Promise<string>) =>
+  navigator.clipboard.write([
+    new ClipboardItem({
+      "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })),
+    }),
+  ]);
+
 // CopyButton copies text, and says it did with a check mark for a moment.
 export function CopyButton({
   text,
   label = "Copy",
+  icon = "square.on.square",
   className = "",
 }: {
-  text: string | (() => string);
+  text: string | (() => string | Promise<string>);
   label?: string;
+  icon?: string;
   className?: string;
 }) {
   const [copied, setCopied] = useState(false);
@@ -125,13 +136,20 @@ export function CopyButton({
       title={copied ? "Copied" : label}
       aria-label={copied ? "Copied" : label}
       onClick={() => {
-        copy(typeof text === "string" ? text : text());
-        setCopied(true);
+        const what = typeof text === "string" ? text : text();
+        if (typeof what === "string") {
+          copy(what);
+          setCopied(true);
+        } else
+          copyLater(what).then(
+            () => setCopied(true),
+            () => {},
+          );
       }}
       className={`grid size-6 place-items-center rounded-[6px] text-muted hover:bg-hover hover:text-ink ${className}`}
     >
       <Icon
-        name={copied ? "checkmark" : "square.on.square"}
+        name={copied ? "checkmark" : icon}
         size={11.5}
         weight={copied ? "semibold" : "regular"}
       />

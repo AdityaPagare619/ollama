@@ -64,6 +64,8 @@ type Block struct {
 	// kept is how many of the person's latest messages the model still sees
 	// in full after a notice that the ones before were summarized.
 	kept *int
+	// Stats are how the reply an end block closes went.
+	Stats *Stats `json:"stats,omitempty"`
 }
 
 // Review is what Auto review said about a tool call.
@@ -248,6 +250,8 @@ type view struct {
 	from     string
 	// jobs are its commands that are running, by their blocks.
 	jobs map[string]*job
+	// stats are the reply's so far, as in Block.
+	stats *Stats
 	conversation
 }
 
@@ -272,7 +276,8 @@ func (cs *chats) finish(v *view) {
 	if n := len(v.blocks); n > 0 && v.blocks[n-1].Kind == "end" {
 		return
 	}
-	end := Block{Kind: "end", Model: v.info.Model, Local: !catalog.IsCloud(v.info.Model)}
+	end := Block{Kind: "end", Model: v.info.Model, Local: !catalog.IsCloud(v.info.Model), Stats: v.stats}
+	v.stats = nil
 	if n := len(v.said); n > 0 {
 		v.said[n-1].settle()
 		end.Changes = v.said[n-1].shown()

@@ -261,6 +261,8 @@ function apply(e: Event) {
       if (e.name === "sidebar") toggleSidebar();
       if (e.name === "changes") togglePanel();
       if (e.name === "keys") showKeys(!state.keys);
+      if (e.name === "developer")
+        setPrefs({ developer: !state.app?.prefs.developer });
       return;
     case "window.full":
       return set({ full: e.on });

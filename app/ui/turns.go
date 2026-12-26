@@ -731,6 +731,9 @@ func (cs *chats) run(ctx context.Context, v *view, t *turn, c chat, user api.Mes
 	}
 	if result != nil {
 		v.messages, v.whited = result.Messages, true
+		if v.stats != nil && !t.stopped {
+			v.stats.Reason = result.Latest.DoneReason
+		}
 	}
 	t.cancel()
 	if err != nil && !t.stopped && !t.failed && !errors.Is(err, context.Canceled) {
@@ -899,19 +902,25 @@ func (cs *chats) agent(ctx context.Context, v *view, t *turn, c chat, user api.M
 	return s.Run(ctx, opts)
 }
 
-// session sets the agent up for a chat's model as ollama run does: its
-// tools and skills if the model can use them, how much of the conversation
-// it can see, and the model Auto review asks. Files, commands and skills
-// come only in agent mode, and web search only when it's on.
+// session loads a chat's model, which tells how much it can see, and sets the
+// agent up for it.
 func (cs *chats) session(ctx context.Context, c chat, k keeper) (*agent.Session, agent.RunOptions, string, error) {
 	name := agent.ModelID(c.Model)
-	cloud := catalog.IsCloud(c.Model) || modelref.HasExplicitCloudSource(name)
-	if !cloud {
-		// Loading the model first tells how much it can see.
+	if !catalog.IsCloud(c.Model) && !modelref.HasExplicitCloudSource(name) {
 		if err := cs.client.Chat(ctx, &api.ChatRequest{Model: name}, func(api.ChatResponse) error { return nil }); err != nil {
 			return nil, agent.RunOptions{}, "", err
 		}
 	}
+	return cs.setUp(ctx, c, k)
+}
+
+// setUp sets the agent up for a chat's model as ollama run does: its
+// tools and skills if the model can use them, how much of the conversation
+// it can see, and the model Auto review asks. Files, commands and skills
+// come only in agent mode, and web search only when it's on.
+func (cs *chats) setUp(ctx context.Context, c chat, k keeper) (*agent.Session, agent.RunOptions, string, error) {
+	name := agent.ModelID(c.Model)
+	cloud := catalog.IsCloud(c.Model) || modelref.HasExplicitCloudSource(name)
 	show, err := cs.client.Show(ctx, &api.ShowRequest{Model: name})
 	if err != nil {
 		return nil, agent.RunOptions{}, "", err
@@ -1181,6 +1190,10 @@ func (cs *chats) event(v *view, t *turn, e agent.Event) {
 	case *agent.MetricsEvent:
 		if m := p.Metrics; m != nil {
 			v.used = m.PromptEvalCount + m.EvalCount
+			if v.stats == nil {
+				v.stats = &Stats{}
+			}
+			v.stats.add(m)
 			cs.changed(v)
 		}
 	case *agent.CompactionStarted:

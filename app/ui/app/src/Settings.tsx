@@ -74,7 +74,12 @@ export function Settings() {
     try {
       keep("ollama", await call<Ollama>("ollama.reset"));
       showThinking(false);
-      const first = { agent: false, mode: "ask", webSearch: false } as const;
+      const first = {
+        agent: false,
+        mode: "ask",
+        webSearch: false,
+        developer: false,
+      } as const;
       if (await setPrefs({ ...first, appearance: "" })) flash();
     } catch (err) {
       toast(err);
@@ -242,6 +247,18 @@ export function Settings() {
                 }
               />
             )}
+            <Row
+              icon="curlybraces"
+              label="Developer mode"
+              detail="Copy the API request behind each reply, and see its tokens, speed and stop reason."
+              control={
+                <Switch
+                  label="Developer mode"
+                  checked={app.prefs.developer}
+                  onChange={(developer) => prefs({ developer })}
+                />
+              }
+            />
           </Card>
         )}
         {app?.host.apps && (

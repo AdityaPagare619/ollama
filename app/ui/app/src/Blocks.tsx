@@ -12,6 +12,7 @@ import { call } from "./bridge";
 import { Guard } from "./Guard";
 import { named } from "./Keys";
 import { Markdown, begun } from "./Markdown";
+import { Layer, panel } from "./Menu";
 import { Picture } from "./Picture";
 import { changed } from "./motion";
 import { Counts, Diff, UndoButton, filesChanged } from "./Side";
@@ -31,6 +32,7 @@ import {
   signIn,
   skipWeb,
   startEditing,
+  toast,
   unedit,
   useKept,
   useStore,
@@ -51,6 +53,7 @@ import {
   isCloud,
   modelName,
   tilde,
+  usePlace,
   when,
 } from "./ui";
 
@@ -625,9 +628,13 @@ const BlockView = memo(function BlockView({
           <div className="relative h-0">
             <div
               data-aside
-              className={`absolute top-0.5 -left-1.5 flex items-center text-[12px] whitespace-nowrap text-muted has-[:focus-visible]:opacity-100 ${hot ? "" : "opacity-0"}`}
+              className={`absolute top-0.5 -left-1.5 flex items-center text-[12px] whitespace-nowrap text-muted has-[:focus-visible]:opacity-100 has-[[aria-expanded=true]]:opacity-100 ${hot ? "" : "opacity-0"}`}
             >
               {said && <CopyButton text={said} />}
+              <ForDevelopers
+                chat={typeof chat === "string" ? chat : chat.id}
+                block={b}
+              />
               <span
                 className="px-1.5"
                 title={[
@@ -651,6 +658,90 @@ const BlockView = memo(function BlockView({
       );
   }
 });
+
+// ForDevelopers is, in developer mode, a button that copies the request a reply
+// came from, and one that shows how it went, if that's known.
+function ForDevelopers({ chat, block: b }: { chat: string; block: Block }) {
+  const on = useStore((s) => s.app?.prefs.developer);
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const card = useRef<HTMLDivElement>(null);
+  usePlace(card, () => button.current, "below start", open);
+  if (!on) return null;
+  const s = b.stats;
+  const n = (v: number) => v.toLocaleString();
+  const time = (ms: number) =>
+    ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
+  const speed = (tokens?: number, ms?: number) =>
+    tokens && ms ? `${n(Math.round((tokens * 1000) / ms))} tokens/s` : "";
+  const rows =
+    s &&
+    [
+      ["Model", b.model],
+      ["Requests", s.requests > 1 && n(s.requests)],
+      ["Input", s.prompt && `${n(s.prompt)} tokens`],
+      ["Cached", s.cached && `${n(s.cached)} tokens`],
+      ["Output", s.reply && `${n(s.reply)} tokens`],
+      [
+        "Input speed",
+        speed(Math.max(0, (s.prompt ?? 0) - (s.cached ?? 0)), s.promptTime),
+      ],
+      ["Output speed", speed(s.reply, s.replyTime)],
+      ["Load time", s.load && time(s.load)],
+      ["Total time", s.total && time(s.total)],
+      ["Stop reason", s.reason],
+    ].filter(([, v]) => v);
+  return (
+    <>
+      <CopyButton
+        icon="curlybraces"
+        label="Copy request as JSON"
+        text={() =>
+          call<string>("chat.request", { id: chat, block: b.id }).catch(
+            (err) => {
+              toast(err);
+              throw err;
+            },
+          )
+        }
+      />
+      {rows && (
+        <button
+          ref={button}
+          type="button"
+          title="Reply details"
+          aria-label="Reply details"
+          aria-expanded={open}
+          onClick={() => setOpen(!open)}
+          className={`grid size-6 place-items-center rounded-[6px] hover:bg-hover hover:text-ink ${open ? "bg-hover text-ink" : ""}`}
+        >
+          <Icon name="info.circle" size={12.5} />
+        </button>
+      )}
+      {rows && open && (
+        <Layer onClose={() => setOpen(false)}>
+          <div
+            ref={card}
+            role="dialog"
+            aria-label="Reply details"
+            className={`${panel} animate-menu px-3.5 py-2.5`}
+          >
+            <dl className="m-0 grid grid-cols-[auto_auto] gap-x-6 gap-y-1 text-[13px]/5">
+              {rows.map(([name, value]) => (
+                <Fragment key={name as string}>
+                  <dt className="text-muted">{name}</dt>
+                  <dd className="m-0 text-right tabular-nums select-text">
+                    {value}
+                  </dd>
+                </Fragment>
+              ))}
+            </dl>
+          </div>
+        </Layer>
+      )}
+    </>
+  );
+}
 
 // ChangedLine is the files a reply changed, as a quiet line like the calls
 // over it. It opens what changed in them beside the chat, and puts them back.

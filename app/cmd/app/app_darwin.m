@@ -334,6 +334,13 @@ static NSImage *ollamaApplicationIcon(void) {
                                               keyEquivalent:@"/"];
     [keysItem setTarget:self];
     [helpMenu addItem:keysItem];
+    [helpMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *developerItem = [[NSMenuItem alloc] initWithTitle:@"Developer Mode"
+                                                          action:@selector(toggleDeveloper)
+                                                   keyEquivalent:@""];
+    [developerItem setTarget:self];
+    developerItem.tag = DeveloperModeMenuTag;
+    [helpMenu addItem:developerItem];
     [helpMenuItem setSubmenu:helpMenu];
     [mainMenu addItem:helpMenuItem];
     [NSApp setHelpMenu:helpMenu];
@@ -404,6 +411,10 @@ static NSImage *ollamaApplicationIcon(void) {
 
 - (void)toggleKeys {
     toggleView("keys");
+}
+
+- (void)toggleDeveloper {
+    toggleView("developer");
 }
 
 - (void)openUI {

@@ -47,6 +47,22 @@ export type Block = {
   files?: Attached[];
   // changes are the files the reply an end block closes changed.
   changes?: Changes;
+  // stats are how the reply an end block closes went (ui.Stats), if the app
+  // knew.
+  stats?: Stats;
+};
+
+// Times are in milliseconds.
+export type Stats = {
+  requests: number;
+  reason?: string;
+  prompt?: number;
+  cached?: number;
+  reply?: number;
+  load?: number;
+  promptTime?: number;
+  replyTime?: number;
+  total?: number;
 };
 
 // Changes are what a reply changed, or what the chat's folder has, which
@@ -147,6 +163,8 @@ export type Prefs = {
   mode: "ask" | "auto";
   webSearch: boolean;
   agent: boolean;
+  // developer shows what each reply sent, and how it went.
+  developer: boolean;
   // appearance is light or dark, or "" for the computer's own.
   appearance: "" | "light" | "dark";
 };

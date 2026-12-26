@@ -482,6 +482,7 @@ export function fake(emit: (e: Event) => void) {
       webSearch: true,
       appearance: "",
       agent: q.has("agent"),
+      developer: q.has("developer"),
     },
     folder: "/Users/alex/Ollama",
     onboarding: q.has("onboarding"),

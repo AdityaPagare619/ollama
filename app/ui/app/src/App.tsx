@@ -77,6 +77,11 @@ export default function App() {
   useEffect(() => {
     if (windows) call("window.view", { incognito }).catch(() => {});
   }, [incognito]);
+  // The Mac's Help menu ticks Developer Mode while it's on.
+  const developer = useStore((s) => !!s.app?.prefs.developer);
+  useEffect(() => {
+    if (!windows) call("window.view", { developer }).catch(() => {});
+  }, [developer]);
 
   return (
     <div
