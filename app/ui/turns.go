@@ -265,23 +265,26 @@ func (cs *chats) begin(v *view, user api.Message, skill string, p Prefs, history
 	go cs.run(run, v, t, v.info, user, slices.Clone(history))
 }
 
-// carryOn has a chat go on with the reply that quitting cut off, unless the
-// person has said something since, or it got nowhere the last time.
-func (cs *chats) carryOn(id string, p Prefs) {
+// carryOn has a chat go on with the reply that quitting cut off.
+func (cs *chats) carryOn(id string, p Prefs) error {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	v := cs.views[id]
-	if v == nil || v.turn != nil || len(v.blocks) == 0 || v.blocks[len(v.blocks)-1].Text != restarted {
-		return
+	if v == nil || v.info.Status != "cut" {
+		return errors.New("there's nothing to continue")
 	}
 	if p.Agent {
 		if err := v.folderGone(); err != nil {
-			cs.add(v, failure(err.Error(), p.Model))
-			cs.finish(v)
-			cs.changed(v)
-			return
+			return err
 		}
 	}
+	for i, b := range slices.Backward(v.blocks) {
+		if b.Kind == "cut" {
+			v.blocks = slices.Delete(v.blocks, i, i+1)
+			break
+		}
+	}
+	cs.replaced(v)
 	v.info.Model, v.info.Effort = p.Model, p.Effort
 	v.info.Status = "working"
 	v.approvals.SetMode(mode(p.Mode))
@@ -295,6 +298,8 @@ func (cs *chats) carryOn(id string, p Prefs) {
 	}
 	v.news = append([]string{"This is the user's message from before, not a new one."}, v.news...)
 	cs.begin(v, user, "", p, slices.Clone(v.messages))
+	cs.dirty(v)
+	return nil
 }
 
 // ask adds one of the person's messages to a chat. before is what the model
@@ -303,6 +308,9 @@ func (cs *chats) carryOn(id string, p Prefs) {
 func (cs *chats) ask(v *view, m message, p Prefs, before []api.Message, whited bool) {
 	v.past = nil
 	c := &v.info
+	if c.Status == "cut" {
+		cs.finish(v)
+	}
 	c.Model, c.Effort = p.Model, p.Effort
 	c.Folder = cmp.Or(c.Folder, ownFolder())
 	if c.Title == "" {
@@ -688,6 +696,8 @@ func (cs *chats) close() {
 	var done []chan struct{}
 	for _, v := range cs.views {
 		defer v.outputs.Close()
+		// What's waiting its turn is kept, and mustn't start now.
+		v.queue = nil
 		if t := v.turn; t != nil {
 			t.stopped = true
 			t.cancel()
@@ -865,6 +875,10 @@ func (cs *chats) nameEarly(v *view, t *turn) {
 func (cs *chats) agent(ctx context.Context, v *view, t *turn, c chat, user api.Message, history []api.Message) (*agent.RunResult, error) {
 	early := time.AfterFunc(nameAfter, func() { cs.nameEarly(v, t) })
 	defer early.Stop()
+	// Ollama may still be starting, with the app or for a changed setting.
+	for deadline := time.Now().Add(5 * time.Second); cs.client.Heartbeat(ctx) != nil && ctx.Err() == nil && time.Now().Before(deadline); {
+		time.Sleep(200 * time.Millisecond)
+	}
 	// A model that takes a while to load says so.
 	loading := time.AfterFunc(time.Second, func() {
 		cs.mu.Lock()

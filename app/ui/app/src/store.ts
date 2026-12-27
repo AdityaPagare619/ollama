@@ -361,7 +361,12 @@ export async function boot() {
     set({ app, chats });
     // The first time, every chat there is has been seen.
     if (seenBefore === null) see(chats);
-    show(app.page || "new");
+    // It opens on the latest chat if quitting cut its reply off, to go on.
+    const last = chats.reduce<Summary | undefined>(
+      (a, b) => (a && Date.parse(a.updated) >= Date.parse(b.updated) ? a : b),
+      undefined,
+    );
+    show(app.page || (last?.status === "cut" ? `chat/${last.id}` : "new"));
     prefetch(app);
     call("window.view", { thinking: state.thinking }).catch(() => {});
   } catch (err) {
@@ -737,6 +742,11 @@ export async function again(block: string) {
   } catch (err) {
     toast(err);
   }
+}
+
+// goOn has a chat go on with the reply that quitting cut off.
+export function goOn(id: string) {
+  call("chat.continue", { id }).catch(toast);
 }
 
 // unedit undoes the last edit.

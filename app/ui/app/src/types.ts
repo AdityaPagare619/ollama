@@ -13,6 +13,7 @@ export type Block = {
     | "error"
     | "notice"
     | "end"
+    | "cut"
     | "update";
   // Unix milliseconds.
   time?: number;
@@ -113,7 +114,7 @@ export type Summary = {
   folder?: string;
   model?: string;
   local?: boolean;
-  status?: "" | "working" | "waiting" | "done" | "failed" | "stopped";
+  status?: "" | "working" | "waiting" | "done" | "failed" | "stopped" | "cut";
   note?: string;
   actions?: number;
   started: string;

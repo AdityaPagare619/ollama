@@ -87,21 +87,13 @@ func (h *history) flush() {
 }
 
 // close keeps the chats as they are now, so a reply that's cut off by quitting
-// is kept as one, to carry on, rather than as one the person stopped.
+// is kept as one, to go on with, rather than as one the person stopped.
 func (h *history) close() {
 	h.flush()
 	h.mu.Lock()
 	h.closed = true
 	h.mu.Unlock()
 }
-
-// restarted is the notice in a reply that quitting cut off, where it carries
-// on, and cutOff the error if it was cut off again before it got anywhere, so
-// what makes the app quit isn't tried each time it starts.
-const (
-	restarted = "Ollama restarted and carried on"
-	cutOff    = "Ollama quit before this was finished."
-)
 
 // list returns the chats kept, as the lists show them.
 func (h *history) list() []Summary {
@@ -114,9 +106,8 @@ func (h *history) list() []Summary {
 	for _, c := range kept {
 		s := Summary{ID: c.ID, Title: c.Title, Folder: c.Folder, Model: c.Model, Started: c.CreatedAt, Updated: c.CreatedAt, Pinned: c.Pinned, Archived: c.Archived}
 		_, s.From = madeFrom(c.Folder)
-		// It's about to carry on.
 		if c.Cut {
-			s.Status = "working"
+			s.Status, s.Note = "cut", "Didn't finish"
 		}
 		if len(c.Messages) > 0 {
 			if s.Title == "" {
@@ -156,9 +147,9 @@ func (h *history) read(id string) (chat, []Block, []api.Message, []store.Change,
 		if m.UpdatedAt.After(info.Updated) {
 			info.Updated = m.UpdatedAt
 		}
-		if m.Role == store.CutRole {
-			info.Status = "cut"
-		}
+	}
+	if n := len(c.Messages); n > 0 && c.Messages[n-1].Role == store.CutRole {
+		info.Status = "cut"
 	}
 	return info, toBlocks(c.Messages, visited(c)), earlier(c.Messages), changes, nil
 }
@@ -252,7 +243,7 @@ func toBlocks(messages []store.Message, web pages) []Block {
 	// The calls of the last message that has some, whose results come next.
 	var calls []int
 	end := func() {
-		if n := len(blocks); n > 0 && !slices.Contains([]string{"user", "end", "notice"}, blocks[n-1].Kind) {
+		if n := len(blocks); n > 0 && !slices.Contains([]string{"user", "end", "notice", "cut"}, blocks[n-1].Kind) {
 			add(Block{Kind: "end", Model: model, Local: model != "" && !catalog.IsCloud(model)}, replied)
 		}
 	}
@@ -351,11 +342,7 @@ func toBlocks(messages []store.Message, web pages) []Block {
 			}
 			add(b, at)
 		case store.CutRole:
-			if n := len(blocks); n > 0 && blocks[n-1].Text == restarted {
-				add(Block{Kind: "error", Text: cutOff}, at)
-				break
-			}
-			add(Block{Kind: "notice", State: "done", Text: restarted}, at)
+			add(Block{Kind: "cut", Model: m.Model}, at)
 		}
 	}
 	end()

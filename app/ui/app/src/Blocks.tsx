@@ -24,6 +24,7 @@ import {
   asks,
   editMessage,
   get,
+  goOn,
   landed,
   openURL,
   pull,
@@ -106,6 +107,11 @@ export function Thread({ chat, blocks }: { chat: Summary; blocks: Block[] }) {
       (between && !rested) ||
       ((last.kind === "notice" || last.kind === "tool") &&
         last.state === "waiting"));
+  // Where quitting cut the last reply off, if it can still go on.
+  const cut =
+    chat.status === "cut"
+      ? blocks.findLast((b) => b.kind === "cut")
+      : undefined;
   // The latest message, if what went wrong after it is the last thing in
   // the chat, so its card can offer to try it again.
   const failed = blocks.findLastIndex((b) => b.kind === "error");
@@ -214,6 +220,7 @@ export function Thread({ chat, blocks }: { chat: Summary; blocks: Block[] }) {
                     until={blocks[at + 1]?.time}
                     hot={hot === b.id}
                     retry={b === blocks[failed] ? retry : undefined}
+                    cut={b === cut}
                   />
                 )}
               </Guard>
@@ -583,6 +590,7 @@ const BlockView = memo(function BlockView({
   until,
   hot,
   retry,
+  cut,
 }: {
   // chat is the chat's ID, or all of it for what can be undone in it.
   chat: string | Summary;
@@ -596,6 +604,8 @@ const BlockView = memo(function BlockView({
   hot?: boolean;
   // retry is the message to answer again, if it can be.
   retry?: string;
+  // cut says the reply was cut off here, and can go on.
+  cut?: boolean;
 }) {
   // What a reply changed shows in agent mode, which can show and undo it.
   const changes = useStore(agentMode) ? b.changes : undefined;
@@ -614,6 +624,17 @@ const BlockView = memo(function BlockView({
       );
     case "notice":
       return <Notice block={b} />;
+    case "cut":
+      return (
+        <div className="text-[15px] leading-6 text-muted">
+          <div>Ollama quit before this was finished.</div>
+          {cut && typeof chat === "string" && (
+            <Pill onClick={() => goOn(chat)} className="mt-2.5">
+              Continue
+            </Pill>
+          )}
+        </div>
+      );
     case "update":
       return <Updating model={b.model!} />;
     case "end":

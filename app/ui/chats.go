@@ -31,8 +31,8 @@ import (
 //   - error: what went wrong. Problem is set when the person can do
 //     something about it, such as sign in.
 //   - notice: something the app did, such as summarize the conversation.
-//     State is running, done or failed, and Output says more, or cut where
-//     the app quit in the middle of a reply.
+//     State is running, done or failed, and Output says more.
+//   - cut: where the app quit in the middle of a reply
 //   - end: closes a reply, and says which model wrote it and what files it
 //     changed
 type Block struct {
@@ -95,7 +95,8 @@ type Summary struct {
 	// Local says the model runs on this computer rather than in the cloud.
 	Local bool `json:"local,omitempty"`
 	// Status is working, waiting (for the person), done, failed or stopped,
-	// or empty before the first message and for chats from history.
+	// cut if quitting cut its reply off, or empty before the first message and
+	// for other chats from history.
 	Status string `json:"status,omitempty"`
 	// Note says what a chat is doing, what it found, or why it didn't
 	// finish. Actions counts its tool calls.
@@ -348,10 +349,8 @@ func (cs *chats) load(c chat, blocks []Block, messages []api.Message, changes []
 	cs.views[c.ID] = v
 	cs.look(v)
 	if v.info.Status == "cut" {
-		v.info.Status = "failed"
+		v.note = "Didn't finish"
 		v.news = append(v.news, "Ollama quit before you finished your last reply, and stopped the step that was running. See what's done, do that step again if it's still needed, and finish.")
-		cs.changed(v)
-		cs.dirty(v)
 	}
 }
 
@@ -387,7 +386,7 @@ func (cs *chats) kept(id string) (chat, []Block, []store.Change, bool) {
 	}
 	info := v.info
 	if v.turn != nil && v.turn.asked {
-		// There's no reply to carry on.
+		// There's no reply to go on with.
 		info.Status = ""
 	}
 	return info, blocks, changes, true

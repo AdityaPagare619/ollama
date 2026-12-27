@@ -153,38 +153,22 @@ func New(ctx context.Context, client *api.Client, st *store.Store, host Host) (*
 		}
 		return folders, err
 	})
-	go s.carryOn(ctx)
 	return s, nil
 }
 
-// carryOn has the chats that were working when the app last quit go on, once
-// Ollama is up. One with a model in the cloud uses one here if the cloud is off.
-func (s *Server) carryOn(ctx context.Context) {
-	kept, _ := s.Store.Chats()
-	kept = slices.DeleteFunc(kept, func(c store.Chat) bool { return !c.Cut })
-	if len(kept) == 0 {
-		return
+// carryOn has a chat go on with the reply that quitting cut off, with the model
+// it had, or if that's in the cloud and the cloud is off, the one chosen now.
+func (s *Server) carryOn(ctx context.Context, id string) error {
+	snap, err := s.open(id)
+	if err != nil {
+		return err
 	}
-	for s.Client.Heartbeat(ctx) != nil {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
+	p := s.prefs(ctx)
+	off, _, _ := s.Store.CloudStatus()
+	if m := snap.Chat.Model; m != "" && m != p.Model && !(off && catalog.IsCloud(m)) {
+		p.Model, p.Effort = m, ""
 	}
-	for _, c := range kept {
-		snap, err := s.open(c.ID)
-		if err != nil {
-			slog.Warn("couldn't carry on a chat", "chat", c.ID, "error", err)
-			continue
-		}
-		p := s.prefs(ctx)
-		off, _, _ := s.Store.CloudStatus()
-		if m := snap.Chat.Model; m != "" && m != p.Model && !(off && catalog.IsCloud(m)) {
-			p.Model, p.Effort = m, ""
-		}
-		s.chats.carryOn(c.ID, p)
-	}
+	return s.chats.carryOn(id, p)
 }
 
 // Handle runs one operation with its JSON arguments. It's the only way the
@@ -255,6 +239,8 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 		return s.picture(a.ID, a.Block, a.N, a.Path)
 	case "chat.approve":
 		return nil, s.chats.approve(a.ID, a.Block, a.Allow, a.Always)
+	case "chat.continue":
+		return nil, s.carryOn(ctx, a.ID)
 	case "chat.stop":
 		// What the model hadn't got to goes back to the message box.
 		back := s.chats.takeBack(a.ID, "")
