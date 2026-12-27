@@ -560,7 +560,7 @@ export async function openChat(id: string, fromTrail = false) {
 // go goes back or forward. Back from Settings, Models or Apps is the chat that
 // was open.
 export function go(by: number) {
-  if (state.page !== "chat" && by < 0) return set({ page: "chat" });
+  if (state.page !== "chat" && by < 0) return show("chat");
   const at = state.at + by;
   if (at < 0 || at >= state.trail.length) return;
   set({ at });

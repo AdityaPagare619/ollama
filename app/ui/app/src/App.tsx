@@ -477,15 +477,16 @@ function Room() {
   const full = useStore((s) => s.full);
   const self = useRef<HTMLElement>(null);
   const middle = useRef(0);
-  // The chat's refs go while another page shows, so it's looked up.
+  // The chat's refs go while another page shows, so it's looked up. It isn't
+  // there yet if the window opened on that page.
   const root = () => self.current!.parentElement!;
-  const chat = () => root().querySelector("[data-chat]")!;
+  const chat = () => root().querySelector("[data-chat]");
   const fit = () => {
     const el = root();
     // Beside the window's buttons, or in full screen, in line with the chats.
     const tools = full ? 14 : windows ? 16 : 88 / zoomed();
     const all = el.clientWidth;
-    const width = chat().clientWidth;
+    const width = chat()?.clientWidth ?? 0;
     const room = width || all;
     // The sidebar narrows before it covers the chat.
     const least = Math.max(sidebarSize.min, tools + toolsWidth);
@@ -529,8 +530,9 @@ function Room() {
   useLayoutEffect(() => {
     const seen = new ResizeObserver(() => latest.current());
     seen.observe(root());
-    seen.observe(chat());
+    const el = chat();
+    if (el) seen.observe(el);
     return () => seen.disconnect();
-  }, []);
+  }, [page]);
   return <i ref={self} hidden />;
 }
