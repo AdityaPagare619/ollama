@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-// late is when people should be in bed.
+// late is when the carrot sleeps.
 const late = () => new Date().getHours() >= 23 || new Date().getHours() < 5;
 
 // Hello is what a new chat shows over the message box, which has text in it:
@@ -32,7 +32,7 @@ export function Greeting({ incognito }: { incognito?: boolean }) {
       {incognito
         ? "You're incognito"
         : night
-          ? "Still up?"
+          ? "Late-night thoughts?"
           : "What should we dig into?"}
     </h1>
   );
