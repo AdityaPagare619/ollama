@@ -1054,24 +1054,17 @@ function change(asks: Held[], to: Partial<Held>): Held[] {
   return [...now.values()].filter((a) => state.asks.includes(a));
 }
 
-// release sends messages held back, one after the other, each to its own model
-// or the one given. They stay in their places as they go.
-async function release(asks: Held[], to: Partial<Held> = {}) {
+// release sends messages held back, one after the other. They stay in their
+// places as they go.
+async function release(asks: Held[]) {
   asks = asks.filter((a) => !a.sending);
   if (!asks.length) return;
-  asks = change(asks, { ...to, waiting: false, sending: true });
+  asks = change(asks, { waiting: false, sending: true });
   for (const ask of asks) {
     if (!state.asks.includes(ask)) continue;
     if (await post(ask)) set({ asks: state.asks.filter((a) => a !== ask) });
     else dropAsks(asks.filter((a) => a.chat === ask.chat));
   }
-}
-
-// sendHere sends messages held back to a model on this computer instead, which
-// the chat then uses.
-export async function sendHere(asks: Held[], model: string) {
-  const to = { model, effort: "" };
-  if (await setPrefs(to)) release(asks, to);
 }
 
 // dropAsks keeps messages held back in a chat from going, and puts them back in
