@@ -172,12 +172,12 @@ export function useStore<T>(select: (s: State) => T): T {
   );
 }
 
-// held keeps the events that come while a chat's snapshot is on its way,
-// to apply the ones after it once it arrives.
-let held: Event[] = [];
+// missed keeps the chats' events that come while a snapshot is on its way, to
+// apply the ones after it once it arrives.
+let missed: Event[] | null = null;
 
 on((e) => {
-  held.push(e);
+  if (e.type.startsWith("chat.")) missed?.push(e);
   apply(e);
 });
 
@@ -531,7 +531,7 @@ let opens = 0;
 // adding to it.
 export async function openChat(id: string, fromTrail = false) {
   const n = ++opens;
-  held = [];
+  missed = [];
   try {
     const snap = await call<Snapshot>("chat.open", { id });
     if (n !== opens) return;
@@ -547,12 +547,15 @@ export async function openChat(id: string, fromTrail = false) {
       if (state.panel === "request") showPanel(null);
     }
     see([snap.chat]);
-    for (const e of held) apply(e);
+    const since = missed;
+    missed = null;
+    for (const e of since) if (e.seq > snap.seq) apply(e);
     // An incognito chat goes once another's open.
     if (was?.incognito && was.id !== id) {
       call("chat.delete", { id: was.id }).catch(() => {});
     }
   } catch (err) {
+    if (n === opens) missed = null;
     toast(err);
   }
 }
