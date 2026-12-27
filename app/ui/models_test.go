@@ -330,7 +330,7 @@ func TestProblems(t *testing.T) {
 	}{
 		{"glm-5.4:cloud", "", "Sign in to use GLM 5.4. An account is free. Cloud models require a plan or usage credits.", true, 0},
 		{"glm-5.4:cloud", "", "GLM 5.4 requires a plan or usage credits.", false, 1},
-		{"fake", tiny, "Fake can't see images. Choose a model that can.", true, 0},
+		{"fake", tiny, "Fake can't see images.", true, 0},
 	} {
 		s.signedOut.Store(tt.out)
 		asked.Store(0)

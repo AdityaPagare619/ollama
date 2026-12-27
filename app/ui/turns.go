@@ -798,7 +798,7 @@ func (cs *chats) run(ctx context.Context, v *view, t *turn, c chat, user api.Mes
 		case errors.As(err, new(downloadError)):
 			b = problem("missing", c.Model, catalog.Notice{Title: "Couldn't download " + modelName(c.Model), Detail: err.Error()})
 		case errors.Is(err, errUnseen):
-			b = problem("images", c.Model, catalog.Notice{Title: modelName(c.Model) + " can't see images", Detail: "Choose a model that can."})
+			b = problem("images", c.Model, catalog.Notice{Title: modelName(c.Model) + " can't see images"})
 		}
 		cs.add(v, b)
 	}

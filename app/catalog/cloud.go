@@ -89,13 +89,13 @@ func (p Problem) Notice(name string) Notice {
 	case "team":
 		return Notice{Title: "Your team doesn't allow " + name, Detail: "Ask a team admin for access."}
 	case "missing":
-		return Notice{Title: "Couldn't find " + name, Detail: "Choose another model."}
+		return Notice{Title: "Couldn't find " + name}
 	case "server":
 		return Notice{Title: "Ollama isn't running", Detail: "Try again in a moment."}
 	case "offline":
 		return Notice{Title: "Couldn't reach Ollama Cloud", Detail: "Check your internet connection."}
 	case "memory":
-		return Notice{Title: "Not enough memory for " + name, Detail: "Close other apps or choose a smaller model."}
+		return Notice{Title: "Not enough memory for " + name, Detail: "Close other apps and try again."}
 	case "stopped":
 		return Notice{Title: name + " stopped unexpectedly"}
 	case "billing":

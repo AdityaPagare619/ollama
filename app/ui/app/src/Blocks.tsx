@@ -41,7 +41,6 @@ import {
   CopyButton,
   FileTile,
   Icon,
-  Mark,
   Pill,
   Progress,
   Switch,
@@ -1258,8 +1257,7 @@ function Retention() {
 // ProblemCard is why a reply failed, or couldn't use the web, when it's
 // something the person can fix, such as needing a plan. On the latest one,
 // its buttons fix it, or go on without. Once they've been to ollama.com, trying
-// again comes first. For a plan or a limit in Ollama's cloud, Ollama comes up
-// over its edge.
+// again comes first.
 function ProblemCard({
   problem,
   retry,
@@ -1310,7 +1308,7 @@ function ProblemCard({
     const blind = kind === "images" && !other;
     if (!blind && (fixed || went || !buttons.length))
       buttons.unshift({
-        label: other ? `Try again with ${modelName(model)}` : "Try again",
+        label: "Try again",
         onClick: () => again(retry),
       });
     if (!fixed && web)
@@ -1340,13 +1338,9 @@ function ProblemCard({
           </div>
         )}
       </div>
-      {pictures[kind] ? (
+      {pictures[kind] && (
         <span className="mr-1 text-muted">
           <Icon name={pictures[kind]} size={30} />
-        </span>
-      ) : kind === "signin" ? null : (
-        <span className="mr-5 -mb-6 animate-peek self-end motion-reduce:animate-none">
-          <Mark size={82} alive />
         </span>
       )}
     </div>
