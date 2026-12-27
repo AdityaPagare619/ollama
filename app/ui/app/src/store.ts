@@ -69,22 +69,11 @@ export type State = {
   // seen is when each chat last changed while the person was looking at
   // it, so one that finished while they were elsewhere stands out.
   seen: Record<string, string>;
-  // ask is a message held back from a model in Ollama Cloud, while its
-  // chat asks whether to send it there. waiting says the person went to
-  // sign in first, and sending that it's on its way.
-  ask: {
-    chat: string;
-    model: string;
-    text: string;
-    title?: string;
-    files?: Outgoing[];
-    waiting?: boolean;
-    sending?: boolean;
-    // download says it waits for its model to download.
-    download?: boolean;
-  } | null;
+  // asks are the messages held back in their chats, in the order they were
+  // sent.
+  asks: Held[];
   // draft is a message to put back in a chat's message box.
-  draft: { chat?: string; text: string; files?: Outgoing[] } | null;
+  draft: { chat: string; text: string; files?: Outgoing[] } | null;
   // editing is the block of the message being changed, if one is.
   editing: string | null;
   // panel is what the panel beside a chat shows, or null while it's away,
@@ -98,6 +87,28 @@ export type State = {
   // thinking says the chat shows what a model thought, which the View menu
   // and Settings turn on and off.
   thinking: boolean;
+};
+
+// Message is what's sent in a chat, and the model it's for, which it goes to
+// whatever is picked since.
+type Message = {
+  chat: string;
+  model: string;
+  effort: string;
+  text: string;
+  title?: string;
+  files: Outgoing[];
+};
+
+// Held is a message held back from a model in Ollama Cloud, while its chat
+// asks whether to send it there, or with download, until its model has
+// downloaded. waiting says the person went to sign in first, and sending that
+// it's on its way.
+export type Held = Message & {
+  key: number;
+  download?: boolean;
+  waiting?: boolean;
+  sending?: boolean;
 };
 
 const sidebarKey = "sidebar";
@@ -133,7 +144,7 @@ let state: State = {
   toast: "",
   undo: null,
   seen: JSON.parse(seenBefore || "{}"),
-  ask: null,
+  asks: [],
   draft: null,
   editing: null,
   panel: null,
@@ -191,15 +202,12 @@ function apply(e: Event) {
       return;
     case "chat.block": {
       // A held message, sent, takes its own place as it lands.
-      const ask = state.ask;
-      if (
-        ask?.sending &&
-        ask.chat === e.id &&
-        e.block.kind === "user" &&
-        e.block.text === ask.text
-      ) {
+      const ask = state.asks.find(
+        (a) => a.sending && a.chat === e.id && a.text === (e.block.text ?? ""),
+      );
+      if (ask && e.block.kind === "user") {
         landed.add(`${e.id}:${e.block.id}`);
-        set({ ask: null });
+        set({ asks: state.asks.filter((a) => a !== ask) });
       }
       // So does one that was changed.
       if (e.block.kind === "user" && state.editing) {
@@ -244,9 +252,9 @@ function apply(e: Event) {
       if (pull.done) {
         refresh("models").catch(() => {});
         refresh("here").catch(() => {});
-        // The message that waited for the model goes.
-        const ask = state.ask;
-        if (ask?.download && ask.model === e.model && !pull.error) release(ask);
+        // The messages that waited for the model go.
+        if (!pull.error)
+          release(state.asks.filter((a) => a.download && a.model === e.model));
       }
       return;
     }
@@ -483,8 +491,8 @@ export async function refreshAccount() {
     // The account stays as it was last seen.
     set({ asked: true });
   }
-  // Back from signing in, the message held for it goes.
-  if (state.ask?.waiting && state.account?.signedIn) sendAsked();
+  // Back from signing in, the messages held for it go.
+  if (state.account?.signedIn) release(state.asks.filter((a) => a.waiting));
 }
 
 // Coming back to the window, what changed in the open chat's folder is
@@ -535,6 +543,11 @@ export async function openChat(id: string, fromTrail = false) {
   try {
     const snap = await call<Snapshot>("chat.open", { id });
     if (n !== opens) return;
+    // What Ollama hadn't got to when it quit goes back in the message box.
+    const unsent =
+      !!snap.queued?.length &&
+      !["working", "waiting"].includes(snap.chat.status ?? "");
+    if (unsent) snap.queued = [];
     const was = state.open?.chat;
     let { trail, at } = state;
     if (!fromTrail && trail[at] !== id && !snap.chat.incognito) {
@@ -550,6 +563,7 @@ export async function openChat(id: string, fromTrail = false) {
     const since = missed;
     missed = null;
     for (const e of since) if (e.seq > snap.seq) apply(e);
+    if (unsent) unqueue(id);
     // An incognito chat goes once another's open.
     if (was?.incognito && was.id !== id) {
       call("chat.delete", { id: was.id }).catch(() => {});
@@ -574,9 +588,9 @@ export function go(by: number) {
 export async function newChat() {
   try {
     const chat = await call<Summary>("chat.new");
-    // A chat whose message is held is still empty, so it's the new one:
-    // the message goes back in the box.
-    if (state.ask?.chat === chat.id) dropAsk();
+    // A chat whose messages are held is still empty, so it's the new one:
+    // they go back in the box.
+    dropAsks(state.asks.filter((a) => a.chat === chat.id && !a.sending));
     // Nor does it still say a model was updated.
     const { [chat.id]: was, ...updates } = state.updates;
     if (was && state.pulls[was.model]?.done) set({ updates });
@@ -617,33 +631,37 @@ export async function send(
   title?: string,
   files: Outgoing[] = [],
 ): Promise<boolean> {
-  const id = state.open?.chat.id;
-  if (!id || (!text.trim() && !files.length)) return false;
-  const model = state.app?.prefs.model ?? "";
+  const chat = state.open?.chat.id;
+  if (!chat || (!text.trim() && !files.length)) return false;
+  const { model = "", effort = "" } = state.app?.prefs ?? {};
+  const message = { chat, model, effort, text, title, files };
   if (kept.models?.models.some((m) => m.name === model && missing(m))) {
     const now = state.pulls[model];
     if (!now || now.done) pull(model);
-    set({ ask: { chat: id, model, text, title, files, download: true } });
+    holdBack({ ...message, download: true });
     return true;
   }
   if (/(:cloud|-cloud)$/.test(model) && signedOut(state)) {
-    set({ ask: { chat: id, model, text, title, files } });
+    const waiting = state.asks.some((a) => a.chat === chat && a.waiting);
+    holdBack({ ...message, waiting });
     return true;
   }
-  return post(id, text, title, files);
+  return post(message);
+}
+
+let holds = 0;
+function holdBack(message: Omit<Held, "key">) {
+  set({ asks: [...state.asks, { ...message, key: ++holds }] });
 }
 
 // post sends a message. Files go by their path, or their data: their small
 // copies are the page's.
-async function post(
-  id: string,
-  text: string,
-  title?: string,
-  files: Outgoing[] = [],
-) {
+async function post({ chat, model, effort, text, title, files }: Message) {
   try {
     await call("chat.send", {
-      id,
+      id: chat,
+      model,
+      effort,
       text,
       title,
       files: files.map(({ name, path, data }) => ({ name, path, data })),
@@ -659,16 +677,17 @@ async function post(
 // message box.
 export async function stop(id: string) {
   try {
-    putBack(await call<Queued[]>("chat.stop", { id }));
+    putBack(id, await call<Queued[]>("chat.stop", { id }));
   } catch (err) {
     toast(err);
   }
 }
 
-// unqueue takes back a message the model hasn't got to, to change it.
-export async function unqueue(id: string, item: string) {
+// unqueue takes back a message the model hasn't got to, to change it, or with no
+// item, all of them.
+export async function unqueue(id: string, item?: string) {
   try {
-    putBack(await call<Queued[]>("chat.unqueue", { id, item }));
+    putBack(id, await call<Queued[]>("chat.unqueue", { id, item }));
   } catch (err) {
     toast(err);
   }
@@ -679,15 +698,15 @@ export function discard(id: string, item: string) {
   call("chat.unqueue", { id, item }).catch(toast);
 }
 
-function putBack(queued: Queued[]) {
-  if (!queued?.length) return;
-  draft(
-    queued
-      .map((q) => q.text)
-      .filter(Boolean)
-      .join("\n\n"),
-    queued.flatMap((q) => q.files ?? []),
-  );
+// putBack puts messages that didn't go back in their chat's message box.
+function putBack(
+  chat: string,
+  messages: { text: string; files?: Outgoing[] }[],
+) {
+  if (!messages?.length) return;
+  const text = messages.map((m) => m.text).filter(Boolean);
+  const files = messages.flatMap((m) => m.files ?? []);
+  set({ draft: { chat, text: text.join("\n\n"), files } });
 }
 
 // startEditing opens a message to change it, or with null, closes it as it
@@ -709,7 +728,7 @@ export async function editMessage(
   if (!open) return false;
   const id = open.chat.id;
   try {
-    if (open.queued?.length) putBack(await call("chat.unqueue", { id }));
+    if (open.queued?.length) putBack(id, await call("chat.unqueue", { id }));
     const r = await call<PutBack>("chat.edit", {
       id,
       block,
@@ -1019,48 +1038,49 @@ export const gigabytes = (n = 0) => {
   return `${(n / 1e9).toFixed(n < 1e10 ? 1 : 0)} GB`;
 };
 
-// sendAsked sends the message held back to Ollama Cloud, once the person's
-// signed in.
-export function sendAsked() {
-  const ask = state.ask;
-  if (!ask) return;
-  if (signedOut(state)) {
-    set({ ask: { ...ask, waiting: true } });
-    signIn();
-    return;
+// sendAsks sends messages held back to Ollama Cloud, once the person's signed
+// in.
+export function sendAsks(asks: Held[]) {
+  if (!signedOut(state)) return void release(asks);
+  change(asks, { waiting: true });
+  signIn();
+}
+
+// change changes messages held back, and returns them as they are then. One
+// that's gone meanwhile stays gone.
+function change(asks: Held[], to: Partial<Held>): Held[] {
+  const now = new Map(asks.map((a) => [a, { ...a, ...to }]));
+  set({ asks: state.asks.map((a) => now.get(a) ?? a) });
+  return [...now.values()].filter((a) => state.asks.includes(a));
+}
+
+// release sends messages held back, one after the other, each to its own model
+// or the one given. They stay in their places as they go.
+async function release(asks: Held[], to: Partial<Held> = {}) {
+  asks = asks.filter((a) => !a.sending);
+  if (!asks.length) return;
+  asks = change(asks, { ...to, waiting: false, sending: true });
+  for (const ask of asks) {
+    if (!state.asks.includes(ask)) continue;
+    if (await post(ask)) set({ asks: state.asks.filter((a) => a !== ask) });
+    else dropAsks(asks.filter((a) => a.chat === ask.chat));
   }
-  release(ask);
 }
 
-// release sends the message held back, which stays in its place as it goes.
-function release(ask: NonNullable<State["ask"]>) {
-  const sending = { ...ask, waiting: false, sending: true };
-  set({ ask: sending });
-  post(ask.chat, ask.text, ask.title, ask.files).then((ok) => {
-    if (!ok) set({ ask: null, draft: ask });
-    else if (state.ask === sending) set({ ask: null });
-  });
+// sendHere sends messages held back to a model on this computer instead, which
+// the chat then uses.
+export async function sendHere(asks: Held[], model: string) {
+  const to = { model, effort: "" };
+  if (await setPrefs(to)) release(asks, to);
 }
 
-// sendHere sends the message held back to a model on this computer
-// instead, which the chat then uses.
-export async function sendHere(model: string) {
-  const ask = state.ask;
-  if (!ask) return;
-  const sending = { ...ask, waiting: false, sending: true };
-  set({ ask: sending });
-  const ok =
-    (await setPrefs({ model, effort: "" })) &&
-    (await post(ask.chat, ask.text, ask.title, ask.files));
-  if (!ok) set({ ask: null, draft: ask });
-  else if (state.ask === sending) set({ ask: null });
-}
-
-// dropAsk keeps the message held back from going, and puts it back in the
-// message box.
-export function dropAsk() {
-  const ask = state.ask;
-  if (ask) set({ ask: null, draft: ask });
+// dropAsks keeps messages held back in a chat from going, and puts them back in
+// its message box.
+export function dropAsks(asks: Held[]) {
+  asks = asks.filter((a) => state.asks.includes(a));
+  if (!asks.length) return;
+  set({ asks: state.asks.filter((a) => !asks.includes(a)) });
+  putBack(asks[0].chat, asks);
 }
 
 export function takeDraft() {
@@ -1079,14 +1099,10 @@ export function show(page: Page) {
 }
 
 // blank says the chat open has nothing said in it yet.
-export function blank({ open, ask, updates }: State = state): boolean {
+export function blank({ open, asks, updates }: State = state): boolean {
   const id = open?.chat.id;
-  return !!id && !open!.blocks.length && ask?.chat !== id && !updates[id];
-}
-
-// draft puts text in the message box of the chat that's open.
-export function draft(text: string, files?: Outgoing[]) {
-  set({ draft: { chat: state.open?.chat.id, text, files } });
+  if (!id || open!.blocks.length || updates[id]) return false;
+  return !asks.some((a) => a.chat === id);
 }
 
 export function toggleSidebar() {

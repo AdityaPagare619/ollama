@@ -181,11 +181,11 @@ func (cs *chats) setWorktree(id string, on bool) error {
 	return nil
 }
 
-// branchOff makes the worktree a chat that's beginning is to work in, if it
-// is, and returns the chat there.
+// branchOff makes the worktree a chat is to work in, once it works in agent
+// mode, and returns the chat there.
 func (cs *chats) branchOff(ctx context.Context, v *view, t *turn, c chat) (chat, error) {
 	cs.mu.Lock()
-	if !v.worktree {
+	if !v.worktree || !t.p.Agent {
 		cs.mu.Unlock()
 		return c, nil
 	}

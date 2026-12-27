@@ -37,6 +37,8 @@ func TestHistoryKeepsBlocks(t *testing.T) {
 		{Kind: "error", Text: "The model stopped.", Time: at},
 		{Kind: "error", Text: "Sign in to use GLM 5.3.", Time: at, Problem: &Problem{Kind: "signin", Notice: catalog.Notice{Title: "Sign in to use GLM 5.3", Link: "Sign in"}}},
 		{Kind: "end", Model: "glm-5.3:cloud", Time: at},
+		{Kind: "user", Text: "and this", Files: []Attached{{Name: "a.pdf", Path: filepath.Join(t.TempDir(), "a.pdf"), text: "buy milk"}}, Time: at},
+		{Kind: "end", Model: "glm-5.3:cloud", Time: at},
 	}
 	c := chat{ID: "c1", Title: "The cart", Folder: "/work", Created: time.UnixMilli(at)}
 	if err := st.SetChat(toChat(c, blocks)); err != nil {
@@ -71,6 +73,8 @@ func TestHistoryKeepsBlocks(t *testing.T) {
 		"assistant calls bash", "tool: declined",
 		"assistant calls edit", "tool: Updated cart.js (1 edit, 1 replacement).",
 		"assistant: Found **2** bugs.",
+		// Outside agent mode, it isn't told where a file is.
+		"user: and this" + inline("a.pdf", "buy milk"),
 	}; !slices.Equal(sees, want) {
 		t.Errorf("the model sees %q, want %q", sees, want)
 	}

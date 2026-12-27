@@ -182,7 +182,7 @@ func (s *Server) setPrefs(p Prefs) error {
 	if err := s.Store.SetChatSettings(data); err != nil {
 		return err
 	}
-	s.chats.setMode(p.Mode)
+	s.chats.setPrefs(p)
 	if p.Appearance != old.Appearance && s.Host.Appearance != nil {
 		s.Host.Appearance(p.Appearance)
 	}

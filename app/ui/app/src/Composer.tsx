@@ -21,7 +21,6 @@ import { Picture } from "./Picture";
 import { Greeting, Hello, IncognitoNote } from "./Start";
 import {
   agentMode,
-  blank,
   changeLast,
   discard,
   get,
@@ -157,8 +156,9 @@ export function Composer({
   useEffect(() => {
     if (!draft) return;
     const { text, files = [] } = draft;
-    const before = (now: string) => (now.trim() ? `${text}\n\n${now}` : text);
-    if (draft.chat && draft.chat !== chat) {
+    const before = (now: string) =>
+      [text, now].filter((t) => t.trim()).join("\n\n");
+    if (draft.chat !== chat) {
       // It's for when that chat is open again.
       const was = drafts.get(draft.chat) ?? { text: "", files: [] };
       drafts.set(draft.chat, {
@@ -166,7 +166,7 @@ export function Composer({
         files: [...files, ...was.files],
       });
     } else {
-      setText((now) => (blank() ? text : before(now)));
+      setText(before);
       if (files.length) add(files);
       box.current?.focus();
     }

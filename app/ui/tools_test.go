@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,6 +72,32 @@ func TestAgentOff(t *testing.T) {
 	}
 	if got := strings.Join(roles, " "); got != "system user assistant user" || !strings.Contains(req.Messages[1].Content, "from-before") {
 		t.Errorf("the model sees %s: %q", got, req.Messages[1].Content)
+	}
+
+	// Turned off while a reply works, it's off for what's sent from then on,
+	// and for what waits. Each message goes to the model it's for.
+	p.Agent = true
+	handle[any](t, s, "prefs.set", map[string]any{"prefs": p})
+	fake.mu.Lock()
+	fake.command = "sleep 1"
+	fake.mu.Unlock()
+	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "run it"})
+	b = waitFor(t, s, chat.ID, func(b Block) bool { return b.State == "waiting" })
+	handle[any](t, s, "chat.approve", map[string]any{"id": chat.ID, "block": b.ID, "allow": true})
+	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "sent before"})
+	p.Agent = false
+	handle[any](t, s, "prefs.set", map[string]any{"prefs": p})
+	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "sent after", "model": "another"})
+	waitDone(t, s, chat.ID)
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for text, model := range map[string]string{"sent before": "fake", "sent after": "another"} {
+		i := slices.IndexFunc(fake.requests, func(r string) bool { return strings.Contains(r, text) })
+		req = api.ChatRequest{}
+		json.Unmarshal([]byte(fake.requests[max(i, 0)]), &req)
+		if i < 0 || len(req.Tools) > 0 || req.Model != model {
+			t.Errorf("%q went to %s with %d tools", text, req.Model, len(req.Tools))
+		}
 	}
 }
 

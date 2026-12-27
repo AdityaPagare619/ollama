@@ -1238,12 +1238,14 @@ function ProblemCard({
     !!models?.models.some((m) => m.name === model && missing(m));
   const now = useStore((s) => s.pulls[model]);
   const going = gone && !!now && !now.done;
-  const waits = useRef(false);
+  // waits is the model to answer with once it's here, if it's still the one
+  // picked then.
+  const waits = useRef("");
   useEffect(() => {
-    if (!waits.current || !now?.done) return;
-    waits.current = false;
+    if (waits.current !== model || !now?.done) return;
+    waits.current = "";
     if (retry && !now.error) again(retry);
-  }, [now?.done]);
+  }, [model, now?.done]);
 
   type Button = { label: string; onClick(): void };
   const buttons: Button[] = [];
@@ -1253,7 +1255,7 @@ function ProblemCard({
       buttons.push({
         label: now?.error ? "Try again" : "Download",
         onClick: () => {
-          waits.current = true;
+          waits.current = model;
           pull(model);
         },
       });

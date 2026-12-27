@@ -764,8 +764,9 @@ func TestReset(t *testing.T) {
 }
 
 // TestCarryOn checks a reply that quitting cuts off is kept as far as it got,
-// and goes on once the person says so, with the model it had and the messages it
-// hadn't got to, or else gives way to what they say next.
+// and goes on once the person says so, with the model it had, or else gives way
+// to what they say next. What it hadn't got to is kept for the message box, and
+// doesn't go with it: it may be for another model.
 func TestCarryOn(t *testing.T) {
 	fake := &model{command: "echo hi > made.txt"}
 	ts := httptest.NewServer(fake)
@@ -789,7 +790,7 @@ func TestCarryOn(t *testing.T) {
 	// As if it was sent as the app quit, before the call heard.
 	s.chats.mu.Lock()
 	v := s.chats.views[chat.ID]
-	v.queue = append(v.queue, queued{id: "q", m: message{text: "and be quick"}, p: Prefs{Model: v.info.Model}})
+	v.queue = append(v.queue, queued{id: "q", m: message{text: "only for fake"}, p: Prefs{Model: "fake"}})
 	s.chats.mu.Unlock()
 
 	// It waits for the person, however often the app starts.
@@ -801,39 +802,48 @@ func TestCarryOn(t *testing.T) {
 			t.Fatalf("list = %+v", list)
 		}
 		snap := handle[Snapshot](t, s, "chat.open", open)
-		if got := blockKinds(snap.Blocks); got != "user tool end user cut" || snap.Blocks[1].State != "skipped" || snap.Chat.Status != "cut" {
+		if got := blockKinds(snap.Blocks); got != "user tool cut" || snap.Blocks[1].State != "skipped" || snap.Chat.Status != "cut" {
 			t.Fatalf("blocks = %s, %+v", got, snap)
+		}
+		if len(snap.Queued) != 1 || snap.Queued[0].Text != "only for fake" {
+			t.Errorf("queued = %+v", snap.Queued)
 		}
 	}
 	if fake.last() != asked {
 		t.Error("it went on by itself")
 	}
 
+	if back := handle[[]Queued](t, s, "chat.unqueue", open); len(back) != 1 {
+		t.Errorf("taken back = %+v", back)
+	}
+	fake.mu.Lock()
+	fake.command = ""
+	fake.mu.Unlock()
 	handle[any](t, s, "chat.continue", open)
 	if _, err := s.Handle(t.Context(), "chat.continue", json.RawMessage(`{"id":"`+chat.ID+`"}`)); err == nil {
 		t.Error("it can go on twice")
 	}
 	snap := waitDone(t, s, chat.ID)
-	if got := blockKinds(snap.Blocks); got != "user tool end user text end" {
+	if got := blockKinds(snap.Blocks); got != "user tool text end" {
 		t.Errorf("blocks = %s, %+v", got, snap.Blocks)
 	}
 	if snap.Chat.Model != "another" {
 		t.Errorf("model = %q, want the one it had", snap.Chat.Model)
 	}
-	if req := fake.last(); !strings.Contains(req, `and be quick\n\n[This is the user's message from before`) || !strings.Contains(req, "Ollama quit before you finished") {
+	if req := fake.last(); !strings.Contains(req, `run it\n\n[This is the user's message from before`) || !strings.Contains(req, "Ollama quit before you finished") || strings.Contains(req, "only for fake") {
 		t.Errorf("the model didn't hear what happened: %s", req)
 	}
 
 	// It's cut off again, and the person says something else.
 	s.chats.mu.Lock()
 	v = s.chats.views[chat.ID]
-	v.blocks, v.info.Status = v.blocks[:5], "working"
+	v.blocks, v.info.Status = v.blocks[:3], "working"
 	s.chats.dirty(v)
 	s.chats.mu.Unlock()
 	s.Close()
 	s = newServer(t, db)
 	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "never mind"})
-	want := "user tool end user text cut end user text end"
+	want := "user tool text cut end user text end"
 	if got := blockKinds(waitDone(t, s, chat.ID).Blocks); got != want {
 		t.Errorf("blocks = %s, want %s", got, want)
 	}

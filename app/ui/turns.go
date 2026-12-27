@@ -325,15 +325,15 @@ func (cs *chats) ask(v *view, m message, p Prefs, before []api.Message, whited b
 	}
 	c.Archived = false
 	v.approvals.SetMode(mode(p.Mode))
-	b := cs.add(v, Block{Kind: "user", Text: m.text, Files: m.shown})
+	b := cs.add(v, Block{Kind: "user", Text: m.text, Files: m.shown, told: p.Agent})
 	v.said = append(v.said, &said{block: b.ID, before: before, known: true, whited: whited})
 	c.Status, c.Answer, c.Updated = "working", "", time.Now()
 	cs.changed(v)
 }
 
 // take gives a working model the messages sent since it began, closing its
-// reply so far. Ones for another model, or that name a skill, wait for the turn
-// to end.
+// reply so far. Ones for another model, with other tools, or that name a skill,
+// wait for the turn to end.
 func (cs *chats) take(v *view, t *turn, messages []api.Message) []api.Message {
 	taken := func() (taken []api.Message) {
 		cs.mu.Lock()
@@ -345,8 +345,11 @@ func (cs *chats) take(v *view, t *turn, messages []api.Message) []api.Message {
 			taken = append(taken, api.Message{Role: "user", Content: "[" + note + "]"})
 		}
 		v.heard = nil
+		fits := func(q queued) bool {
+			return q.m.skill == "" && q.p.Model == v.info.Model && q.p.Effort == v.info.Effort && q.p.Agent == t.p.Agent && q.p.WebSearch == t.p.WebSearch
+		}
 		asked := false
-		for len(v.queue) > 0 && v.queue[0].m.skill == "" && v.queue[0].p.Model == v.info.Model && v.queue[0].p.Effort == v.info.Effort {
+		for len(v.queue) > 0 && fits(v.queue[0]) {
 			q := v.queue[0]
 			v.queue = v.queue[1:]
 			if !asked {
@@ -593,13 +596,17 @@ func (cs *chats) move(v *view, folder string) {
 	cs.dirty(v)
 }
 
-// setMode changes when tools ask in every chat, for the calls they make
-// from now on.
-func (cs *chats) setMode(policy string) {
+// setPrefs changes when tools ask in every chat, for the calls they make from
+// now on. Messages the model hasn't got to go without what's been turned off.
+func (cs *chats) setPrefs(p Prefs) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	for _, v := range cs.views {
-		v.approvals.SetMode(mode(policy))
+		v.approvals.SetMode(mode(p.Mode))
+		for i := range v.queue {
+			q := &v.queue[i].p
+			q.Mode, q.Agent, q.WebSearch = p.Mode, q.Agent && p.Agent, q.WebSearch && p.WebSearch
+		}
 	}
 }
 

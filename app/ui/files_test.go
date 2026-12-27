@@ -216,6 +216,10 @@ func TestFiles(t *testing.T) {
 	}
 	s.Close()
 
+	// The model still sees the files as they were, whatever has become of them.
+	os.WriteFile(photo, makePDF("not a photo"), 0o644)
+	os.WriteFile(notes, []byte("not for the model"), 0o644)
+	os.Remove(report)
 	s = newServer(t, db)
 	defer s.Close()
 	check("kept", handle[Snapshot](t, s, "chat.open", map[string]string{"id": chat.ID}).Blocks)
@@ -226,6 +230,9 @@ func TestFiles(t *testing.T) {
 	for _, m := range sent.Messages {
 		if m.Role == "user" {
 			heard("carried on", m)
+			if strings.Contains(m.Content, "not for the model") {
+				t.Errorf("a file was read again: %q", m.Content)
+			}
 			if len(m.Images) == 2 && len(m.Images[1]) != pic.Len() {
 				t.Errorf("the pasted image came back as %d bytes, not the whole image's %d", len(m.Images[1]), pic.Len())
 			}

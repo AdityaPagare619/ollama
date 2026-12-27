@@ -61,6 +61,8 @@ type Block struct {
 	Changes *Changes `json:"changes,omitempty"`
 	// Away says a command went on in the background.
 	Away bool `json:"away,omitempty"`
+	// told says the model was told where a user block's files are.
+	told bool
 	// kept is how many of the person's latest messages the model still sees
 	// in full after a notice that the ones before were summarized.
 	kept *int
@@ -332,14 +334,22 @@ func (cs *chats) notify(v *view, body string) {
 }
 
 // load shows a chat from history, with its blocks, what the model sees of
-// it, and the files it changed, unless it's here already.
+// it, and the files it changed, unless it's here already. What the model hadn't
+// got to waits, for the page to put it back in the message box.
 func (cs *chats) load(c chat, blocks []Block, messages []api.Message, changes []store.Change) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	if cs.views[c.ID] != nil {
 		return
 	}
-	v := &view{info: c, blocks: blocks, next: len(blocks), calls: make(map[string]string)}
+	v := &view{info: c, next: len(blocks), calls: make(map[string]string)}
+	for i, b := range blocks {
+		if b.Kind == store.UnsentRole {
+			v.queue = append(v.queue, queued{id: "q" + strconv.Itoa(i+1), m: message{text: b.Text, shown: b.Files}})
+			continue
+		}
+		v.blocks = append(v.blocks, b)
+	}
 	for i := range v.blocks {
 		v.blocks[i].ID = "b" + strconv.Itoa(i+1)
 	}
@@ -382,7 +392,7 @@ func (cs *chats) kept(id string) (chat, []Block, []store.Change, bool) {
 	}
 	blocks := slices.Clone(v.blocks)
 	for _, q := range v.queue {
-		blocks = append(blocks, Block{Kind: "user", Text: q.m.text, Files: q.m.shown, Time: time.Now().UnixMilli()})
+		blocks = append(blocks, Block{Kind: store.UnsentRole, Text: q.m.text, Files: q.m.shown, Time: time.Now().UnixMilli()})
 	}
 	info := v.info
 	if v.turn != nil && v.turn.asked {

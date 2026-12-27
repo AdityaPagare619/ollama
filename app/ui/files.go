@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/xml"
@@ -38,13 +39,42 @@ import (
 )
 
 // Attached is a file a message came with, as the page shows it: its name,
-// its path when it has one, and for an image, a small copy of it. data is
-// what history keeps of a file without a path: the file itself.
+// its path when it has one, and for an image, a small copy of it. History
+// keeps data, a file without a path, or of one with a path, the text the model
+// got, or an image's small copy and its sum, which tells if the one at the path
+// is still the one that was sent.
 type Attached struct {
 	Name  string `json:"name"`
 	Path  string `json:"path,omitempty"`
 	Thumb string `json:"thumb,omitempty"`
 	data  []byte
+	text  string
+	sum   string
+}
+
+// sent is a file as it was when it was sent. An image that's changed or gone
+// since is as its small copy has it.
+func (f Attached) sent() []byte {
+	if f.Path == "" {
+		return f.data
+	}
+	if data, ok := unchanged(f.Path, f.sum); ok {
+		return data
+	}
+	return thumbData(f.Thumb)
+}
+
+// unchanged reads the image at a path if it's the one that has a sum.
+func unchanged(path, was string) ([]byte, bool) {
+	if was == "" {
+		return nil, false
+	}
+	data, ok := readFile(path)
+	return data, ok && sum(data) == was
+}
+
+func sum(data []byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 // upload is a file the page sends with a message: one the person chose,
@@ -107,21 +137,19 @@ func (s *Server) picture(id, block string, n int, path string) (string, error) {
 			return "", err
 		}
 		f = files[n]
+		f.data = f.sent()
 	} else {
 		s.mu.Lock()
-		if s.chosen[path] {
-			f.Path = path
-		}
+		chosen := s.chosen[path]
 		s.mu.Unlock()
+		if chosen {
+			f.data, _ = readFile(path)
+		}
 	}
-	data := f.data
-	if f.Path != "" {
-		data, _ = readFile(f.Path)
-	}
-	if !isImage(data) {
+	if !isImage(f.data) {
 		return "", nil
 	}
-	return "data:" + http.DetectContentType(data) + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+	return "data:" + http.DetectContentType(f.data) + ";base64," + base64.StdEncoding.EncodeToString(f.data), nil
 }
 
 // attach turns what the page sent with a message into what the chat
@@ -181,10 +209,16 @@ func (m *message) add(f Attached, data []byte) bool {
 		if f.Thumb == "" {
 			f.Thumb = thumbnail(data)
 		}
-	} else if text, is := textOf(f.Name, data); is {
-		m.files += inline(f.Name, text)
+		if f.Path != "" && f.sum == "" {
+			f.sum = sum(data)
+		}
 	} else {
-		ok = false
+		if f.text == "" {
+			f.text, ok = textOf(f.Name, data)
+		}
+		if ok {
+			m.files += inline(f.Name, f.text)
+		}
 	}
 	if f.Path != "" {
 		m.paths = append(m.paths, f.Path)
@@ -199,19 +233,11 @@ func (s *Server) again(ctx context.Context, model string, files []Attached) (mes
 	return m, s.canSee(ctx, model, m)
 }
 
-// withFiles is a message with files another came with. An image that's gone
-// since is as its small copy has it.
+// withFiles is a message with files another came with, as they were then.
 func withFiles(files []Attached) message {
 	var m message
 	for _, f := range files {
-		data := f.data
-		if f.Path != "" {
-			data, _ = readFile(f.Path)
-		}
-		if len(data) == 0 {
-			data = thumbData(f.Thumb)
-		}
-		m.add(f, data)
+		m.add(f, f.sent())
 	}
 	return m
 }

@@ -199,6 +199,7 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 		Worktree bool    `json:"worktree"`
 		Always   bool    `json:"always"`
 		Model    string  `json:"model"`
+		Effort   string  `json:"effort"`
 		Prefs    *Prefs  `json:"prefs"`
 		Ollama   *Ollama `json:"ollama"`
 		// API is whose API to write a request for.
@@ -231,7 +232,7 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 	case "chat.open":
 		return s.open(a.ID)
 	case "chat.send":
-		return nil, s.send(ctx, a.ID, a.Text, a.Files)
+		return nil, s.send(ctx, a.ID, a.Text, a.Files, a.Model, a.Effort)
 	case "files.pick":
 		return s.pickFiles()
 	case "files.picture":
@@ -579,10 +580,14 @@ func (s *Server) warm() {
 	}
 }
 
-// send sends a message in a chat, with its files, and the prefs as they
-// are now. A chat from history carries on with what was said in it.
-func (s *Server) send(ctx context.Context, id, text string, files []upload) error {
+// send sends a message in a chat, with its files, to the model it was written
+// for, and otherwise with the prefs as they are now. A chat from history
+// carries on with what was said in it.
+func (s *Server) send(ctx context.Context, id, text string, files []upload, model, effort string) error {
 	p := s.prefs(ctx)
+	if model != "" {
+		p.Model, p.Effort = model, effort
+	}
 	if _, err := s.open(id); err != nil {
 		return err
 	}

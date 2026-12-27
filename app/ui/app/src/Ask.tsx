@@ -8,13 +8,14 @@ import {
 import { computer } from "./bridge";
 import {
   agentMode,
-  dropAsk,
+  dropAsks,
   pull,
-  sendAsked,
+  sendAsks,
   sendHere,
   useDownload,
   useKept,
   useStore,
+  type Held,
 } from "./store";
 import { Sent } from "./Blocks";
 import { Icon, Progress, Spinner, askCard, byPower, modelName } from "./ui";
@@ -168,16 +169,25 @@ export function Retention() {
   );
 }
 
-// CloudAsk holds a message for a model in Ollama Cloud in its chat, where
-// a sent message goes, while the person is signed out: it signs in and
-// sends once they're back, or sends to a model here instead. Closing it
-// puts the message back in the box.
-export function CloudAsk() {
-  const ask = useStore((s) => s.ask);
+const messages = (asks: Held[]) => (asks.length > 1 ? "messages" : "message");
+
+// useHeld are the messages held back in the chat that's open.
+function useHeld(): Held[] {
+  const asks = useStore((s) => s.asks);
   const chat = useStore((s) => s.open?.chat.id);
+  return asks.filter((a) => a.chat === chat);
+}
+
+// CloudAsk holds messages for a model in Ollama Cloud in their chat, where
+// sent messages go, while the person is signed out: it signs in and
+// sends once they're back, or sends to a model here instead. Closing it
+// puts them back in the box.
+export function CloudAsk() {
+  const asks = useHeld().filter((a) => !a.download);
   const works = useStore(agentMode);
   const [models] = useKept("models");
-  if (!ask || ask.chat !== chat || ask.download) return null;
+  const ask = asks.at(-1);
+  if (!ask) return null;
 
   const name = modelName(ask.model);
   const here = byPower(models?.models ?? []).find(
@@ -187,58 +197,68 @@ export function CloudAsk() {
     {
       label: "Sign in to send",
       note: "An account is free. Cloud models require a plan or usage credits.",
-      onPick: () => sendAsked(),
+      onPick: () => sendAsks(asks),
     },
   ];
   if (here) {
     answers.push({
       label: `Send to ${modelName(here.name)} instead`,
       note: `Runs on your ${computer}`,
-      onPick: () => sendHere(here.name),
+      onPick: () => sendHere(asks, here.name),
     });
   }
   return (
     <>
-      <div
-        key={"sent:" + ask.text}
-        className="contents [&>*]:origin-bottom-right [&>*]:animate-arrive"
-      >
-        <Sent text={ask.text} files={ask.files} />
-      </div>
+      {asks.map((a) => (
+        <div
+          key={a.key}
+          className="contents [&>*]:origin-bottom-right [&>*]:animate-arrive"
+        >
+          <Sent text={a.text} files={a.files} />
+        </div>
+      ))}
       {!ask.sending && (
         <Ask
-          key={"ask:" + ask.text}
+          key={"ask:" + ask.chat}
           focus
           icon="cloud"
           title="Send to Ollama Cloud?"
           badge={<Retention />}
-          detail={`${name} runs in Ollama Cloud, not on your ${computer}. It sees your message${works ? ", and the files it reads to answer" : ""}.`}
+          detail={`${name} runs in Ollama Cloud, not on your ${computer}. It sees your ${messages(asks)}${works ? ", and the files it reads to answer" : ""}.`}
           answers={answers}
           waiting={
             ask.waiting ? "Finish signing in in your browser" : undefined
           }
-          onClose={dropAsk}
+          onClose={() => dropAsks(asks)}
         />
       )}
     </>
   );
 }
 
-// DownloadAsk holds a message in its chat while its model downloads,
-// and it goes by itself once it has. A download that isn't going, such as
-// one that failed, starts from here, or the message goes to a model that's
-// here already. Closing it puts the message back in the box, and leaves the
-// download going.
-export function DownloadAsk() {
-  const ask = useStore((s) => s.ask);
-  const chat = useStore((s) => s.open?.chat.id);
+// DownloadAsks hold messages in their chat while their models download.
+export function DownloadAsks() {
+  const asks = useHeld().filter((a) => a.download);
+  return [...new Set(asks.map((a) => a.model))].map((model) => (
+    <DownloadAsk
+      key={model}
+      model={model}
+      asks={asks.filter((a) => a.model === model)}
+    />
+  ));
+}
+
+// DownloadAsk holds the messages for one model, which go by themselves once it
+// has downloaded. A download that isn't going, such as one that failed, starts
+// from here, or they go to a model that's here already. Closing it puts them
+// back in the box, and leaves the download going.
+function DownloadAsk({ model, asks }: { model: string; asks: Held[] }) {
   const pulls = useStore((s) => s.pulls);
   const [models] = useKept("models");
-  const size = useDownload(models?.models.find((m) => m.name === ask?.model));
-  if (!ask?.download || ask.chat !== chat) return null;
+  const size = useDownload(models?.models.find((m) => m.name === model));
 
-  const name = modelName(ask.model);
-  const now = pulls[ask.model];
+  const name = modelName(model);
+  const now = pulls[model];
   const going = !!now && !now.done;
   const here = byPower(models?.models ?? []).find(
     (m) => !m.cloud && m.installed,
@@ -248,32 +268,34 @@ export function DownloadAsk() {
     answers.push({
       label: now?.error ? "Try again" : "Download",
       note: size || undefined,
-      onPick: () => pull(ask.model),
+      onPick: () => pull(model),
     });
   }
   if (here) {
     answers.push({
       label: `Send to ${modelName(here.name)} instead`,
       note: "Already downloaded",
-      onPick: () => sendHere(here.name),
+      onPick: () => sendHere(asks, here.name),
     });
   }
   return (
     <>
-      <Sent text={ask.text} files={ask.files} />
-      {!ask.sending && (
+      {asks.map((a) => (
+        <Sent key={a.key} text={a.text} files={a.files} />
+      ))}
+      {!asks.at(-1)!.sending && (
         <Ask
-          key={ask.text}
+          key={asks[0].chat}
           focus
           icon="arrow.down.circle"
           title={going ? `Downloading ${name}` : `${name} isn't downloaded yet`}
           detail={
             now?.error
               ? `The download stopped: ${now.error}`
-              : "Your message will be sent once the model is downloaded."
+              : `Your ${messages(asks)} will be sent once the model is downloaded.`
           }
           answers={answers}
-          onClose={dropAsk}
+          onClose={() => dropAsks(asks)}
         >
           {going && <Progress pull={now} />}
         </Ask>

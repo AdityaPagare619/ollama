@@ -33,6 +33,16 @@ func TestWorktree(t *testing.T) {
 	if made, _ := filepath.Glob(worktrees() + "/*"); len(made) > 0 {
 		t.Errorf("it's made before the chat begins: %v", made)
 	}
+	// Nor is it made outside agent mode.
+	p := s.prefs(t.Context())
+	p.Agent = false
+	handle[any](t, s, "prefs.set", map[string]any{"prefs": p})
+	handle[any](t, s, "chat.send", map[string]string{"id": c.ID, "text": "hello"})
+	if chat := waitDone(t, s, c.ID).Chat; chat.From != "" {
+		t.Errorf("the chat = %+v", chat)
+	}
+	p.Agent = true
+	handle[any](t, s, "prefs.set", map[string]any{"prefs": p})
 	handle[any](t, s, "chat.send", map[string]string{"id": c.ID, "text": "write fix.txt done, the cart total is wrong"})
 	b := waitFor(t, s, c.ID, func(b Block) bool { return b.State == "waiting" })
 	handle[any](t, s, "chat.approve", map[string]any{"id": c.ID, "block": b.ID, "allow": true})
@@ -42,7 +52,7 @@ func TestWorktree(t *testing.T) {
 		t.Fatalf("the chat = %+v", chat)
 	}
 	on := branch(chat.Folder)
-	if on != "ollama/write-fix-txt-done-the" || branch(root) == on {
+	if on != "ollama/hello" || branch(root) == on {
 		t.Errorf("on %q, and the folder on %q", on, branch(root))
 	}
 	if _, err := os.Stat(filepath.Join(sub, "fix.txt")); err == nil {

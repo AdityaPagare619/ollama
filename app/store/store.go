@@ -81,6 +81,10 @@ type Chat struct {
 // reply.
 const CutRole = "cut"
 
+// UnsentRole is the role of a message the model hadn't got to when its chat was
+// kept.
+const UnsentRole = "unsent"
+
 // Found is a chat where some text was said, and the text around it.
 type Found struct {
 	ID   string `json:"id"`

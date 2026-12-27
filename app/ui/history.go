@@ -25,7 +25,7 @@ import (
 // has always kept them in, so chats from before carry on here. Each block
 // is a message:
 //
-//   - user: a user message
+//   - user: a user message, whose result says more about its files
 //   - text and thinking: an assistant message's content or thinking
 //   - tool: an assistant message with one tool call, whose result holds the
 //     call's state, output and patch
@@ -171,6 +171,21 @@ type toolResult struct {
 	Kept *int `json:"kept,omitempty"`
 }
 
+// sentFiles is what a message keeps of the files it came with: whether the
+// model was told where they are, and the sum of each image that has a path.
+type sentFiles struct {
+	Told bool     `json:"told,omitempty"`
+	Sums []string `json:"sums,omitempty"`
+}
+
+func filesSent(m store.Message) (s sentFiles) {
+	if m.ToolResult != nil {
+		json.Unmarshal(*m.ToolResult, &s)
+	}
+	s.Sums = append(s.Sums, make([]string, max(0, len(m.Attachments)-len(s.Sums)))...)
+	return s
+}
+
 func raw(v any) *json.RawMessage {
 	data, _ := json.Marshal(v)
 	r := json.RawMessage(data)
@@ -187,15 +202,23 @@ func toChat(c chat, blocks []Block) store.Chat {
 		at := time.UnixMilli(b.Time)
 		m := store.Message{Role: b.Kind, Content: b.Text, Model: b.Model, CreatedAt: at, UpdatedAt: at}
 		switch b.Kind {
-		case "user":
-			// A file is kept by its path, with an image's small copy, or
-			// else by its name, with the file itself.
+		case "user", store.UnsentRole:
+			// A file is kept by its path, with its text or an image's small
+			// copy, or else by its name, with the file itself.
+			s := sentFiles{Told: b.told}
 			for _, f := range b.Files {
 				data := f.data
+				if f.Path != "" {
+					data = []byte(f.text)
+				}
 				if len(data) == 0 {
 					data = thumbData(f.Thumb)
 				}
 				m.Attachments = append(m.Attachments, store.File{Filename: cmp.Or(f.Path, f.Name), Data: data})
+				s.Sums = append(s.Sums, f.sum)
+			}
+			if len(b.Files) > 0 {
+				m.ToolResult = raw(s)
 			}
 		case "text":
 			m.Role = "assistant"
@@ -243,7 +266,7 @@ func toBlocks(messages []store.Message, web pages) []Block {
 	// The calls of the last message that has some, whose results come next.
 	var calls []int
 	end := func() {
-		if n := len(blocks); n > 0 && !slices.Contains([]string{"user", "end", "notice", "cut"}, blocks[n-1].Kind) {
+		if n := len(blocks); n > 0 && !slices.Contains([]string{"user", "end", "notice", "cut", store.UnsentRole}, blocks[n-1].Kind) {
 			add(Block{Kind: "end", Model: model, Local: model != "" && !catalog.IsCloud(model)}, replied)
 		}
 	}
@@ -256,13 +279,19 @@ func toBlocks(messages []store.Message, web pages) []Block {
 			}
 		}
 		switch m.Role {
-		case "user":
-			end()
-			b := Block{Kind: "user", Text: m.Content}
-			for _, f := range m.Attachments {
+		case "user", store.UnsentRole:
+			if m.Role == "user" {
+				end()
+			}
+			s := filesSent(m)
+			b := Block{Kind: m.Role, Text: m.Content, told: s.Told}
+			for i, f := range m.Attachments {
 				a := Attached{Name: filepath.Base(f.Filename), Thumb: keptThumb(f.Data)}
 				if filepath.IsAbs(f.Filename) {
-					a.Path = f.Filename
+					a.Path, a.sum = f.Filename, s.Sums[i]
+					if a.Thumb == "" {
+						a.text = string(f.Data)
+					}
 				} else {
 					a.data = f.Data
 				}
@@ -442,11 +471,10 @@ func leftOff(state string) string {
 }
 
 // earlier is what the model sees of a kept chat that carries on: what the
-// person said, with their files as a message sends them, the replies, the
+// person said, with their files as they were when they were sent, the replies, the
 // calls this app kept and what came of them. Without the calls, a model takes
 // it that saying it did something is how it's done. Where the conversation was
-// summarized, the summary stands for what came before. A file kept by its path
-// is read again, or if it's gone, its image's small copy is what's left.
+// summarized, the summary stands for what came before.
 func earlier(kept []store.Message) []api.Message {
 	var messages []api.Message
 	for _, m := range kept {
@@ -459,19 +487,22 @@ func earlier(kept []store.Message) []api.Message {
 		case m.Role == "user":
 			msg := api.Message{Role: "user", Content: m.Content}
 			var paths []string
-			for _, f := range m.Attachments {
-				name, data := filepath.Base(f.Filename), f.Data
-				if filepath.IsAbs(f.Filename) {
+			s := filesSent(m)
+			for i, f := range m.Attachments {
+				name, data, hasPath := filepath.Base(f.Filename), f.Data, filepath.IsAbs(f.Filename)
+				if hasPath && s.Told {
 					paths = append(paths, f.Filename)
-					if d, ok := readFile(f.Filename); ok {
-						data = d
-					}
+				}
+				if d, ok := unchanged(f.Filename, s.Sums[i]); ok && hasPath {
+					data = d
 				}
 				if isImage(data) {
 					msg.Images = append(msg.Images, data)
+				} else if hasPath && len(data) > 0 {
+					msg.Content += inline(name, string(data))
 				} else if text, ok := textOf(name, data); ok {
 					msg.Content += inline(name, text)
-				} else if !filepath.IsAbs(f.Filename) {
+				} else if !hasPath || !s.Told {
 					msg.Content += "\n[The user attached " + name + ", which can't be read.]"
 				}
 			}

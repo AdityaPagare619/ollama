@@ -5,7 +5,7 @@ import {
   useRef,
   type MouseEvent,
 } from "react";
-import { CloudAsk, DownloadAsk } from "./Ask";
+import { CloudAsk, DownloadAsks } from "./Ask";
 import { Thread } from "./Blocks";
 import { Composer } from "./Composer";
 import {
@@ -32,7 +32,10 @@ import { Veils } from "./ui";
 // scrolled to included.
 export function Chat() {
   const open = useStore((s) => s.open);
-  const ask = useStore((s) => s.ask);
+  // ask is the last message held back in it, if one is.
+  const ask = useStore((s) =>
+    s.asks.findLast((a) => a.chat === s.open?.chat.id),
+  );
   // Until something's said, the message box is in the middle, under hello,
   // or in an incognito chat, what that means.
   const quiet = useStore(blank);
@@ -267,7 +270,7 @@ export function Chat() {
               </div>
             )}
             <CloudAsk />
-            <DownloadAsk />
+            <DownloadAsks />
           </div>
         </div>
       </div>
