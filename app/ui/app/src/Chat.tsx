@@ -5,7 +5,7 @@ import {
   useRef,
   type MouseEvent,
 } from "react";
-import { CloudAsk, DownloadAsks } from "./Ask";
+import { CloudAsk } from "./Ask";
 import { Thread } from "./Blocks";
 import { Composer } from "./Composer";
 import {
@@ -270,7 +270,6 @@ export function Chat() {
               </div>
             )}
             <CloudAsk />
-            <DownloadAsks />
           </div>
         </div>
       </div>

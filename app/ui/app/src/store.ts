@@ -101,12 +101,10 @@ type Message = {
 };
 
 // Held is a message held back from a model in Ollama Cloud, while its chat
-// asks whether to send it there, or with download, until its model has
-// downloaded. waiting says the person went to sign in first, and sending that
-// it's on its way.
+// asks whether to send it there. waiting says the person went to sign in
+// first, and sending that it's on its way.
 export type Held = Message & {
   key: number;
-  download?: boolean;
   waiting?: boolean;
   sending?: boolean;
 };
@@ -252,9 +250,6 @@ function apply(e: Event) {
       if (pull.done) {
         refresh("models").catch(() => {});
         refresh("here").catch(() => {});
-        // The messages that waited for the model go.
-        if (!pull.error)
-          release(state.asks.filter((a) => a.download && a.model === e.model));
       }
       return;
     }
@@ -624,8 +619,7 @@ export const missing = (m: Model) => !m.cloud && !m.installed;
 
 // send sends a message in the chat open, and says whether it went. Signed
 // out, a message for a model in Ollama Cloud waits in the chat for the
-// person to sign in, and one for a model that isn't here has it download, and
-// waits for that.
+// person to sign in.
 export async function send(
   text: string,
   title?: string,
@@ -635,12 +629,6 @@ export async function send(
   if (!chat || (!text.trim() && !files.length)) return false;
   const { model = "", effort = "" } = state.app?.prefs ?? {};
   const message = { chat, model, effort, text, title, files };
-  if (kept.models?.models.some((m) => m.name === model && missing(m))) {
-    const now = state.pulls[model];
-    if (!now || now.done) pull(model);
-    holdBack({ ...message, download: true });
-    return true;
-  }
   if (/(:cloud|-cloud)$/.test(model) && signedOut(state)) {
     const waiting = state.asks.some((a) => a.chat === chat && a.waiting);
     holdBack({ ...message, waiting });
@@ -999,14 +987,15 @@ export function update(model: string) {
   pull(model);
 }
 
-// pickModel uses a model picked in the model menu, one to download as it
-// downloads. One found on ollama.com is listed from then on, which for one in
-// the cloud takes a download too, of next to nothing.
+// pickModel uses a model picked in the model menu. One that isn't here
+// downloads once there's a message for it. One found on ollama.com is listed
+// from then on, which for one in the cloud takes a download now, of next to
+// nothing.
 export function pickModel(m: Model) {
   const list = kept.models;
   const known = list?.models.find((k) => k.name === m.name);
   if (list && !known) keep("models", { ...list, models: [...list.models, m] });
-  if (!known || missing(known)) pull(m.name);
+  if (!known && m.cloud) pull(m.name);
   setPrefs({ model: m.name, effort: "" });
 }
 

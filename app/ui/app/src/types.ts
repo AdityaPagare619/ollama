@@ -109,6 +109,8 @@ export type Review = {
 export type Summary = {
   id: string;
   title: string;
+  // downloading says its model is downloading, to answer.
+  downloading?: boolean;
   // naming says the title is the first message's until the model names it.
   naming?: boolean;
   folder?: string;
@@ -231,8 +233,6 @@ export type Efforts = {
   levels: string[];
   default?: string;
   auto?: boolean;
-  // missing says it isn't here, even if it's listed.
-  missing?: boolean;
 };
 
 // Found is a chat where some text was said, and the line around it.

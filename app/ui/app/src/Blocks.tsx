@@ -28,16 +28,13 @@ import {
   landed,
   openURL,
   pull,
-  setPrefs,
   showPanel,
   signIn,
   skipWeb,
   startEditing,
   unedit,
-  useKept,
   useStore,
   waiting,
-  missing,
 } from "./store";
 import type { Attached, Block, Review, Summary } from "./types";
 import {
@@ -234,7 +231,11 @@ export function Thread({ chat, blocks }: { chat: Summary; blocks: Block[] }) {
           <ProblemCard problem={offline} retry={asked!.id} web />
         </div>
       )}
-      {working && !busy && <Typing note={chat.note} />}
+      {working && chat.downloading ? (
+        <Fetching model={chat.model ?? ""} />
+      ) : (
+        working && !busy && <Typing note={chat.note} />
+      )}
     </div>
   );
 }
@@ -874,6 +875,20 @@ function Updating({ model }: { model: string }) {
   );
 }
 
+// Fetching is a chat's model as it downloads, before it answers.
+function Fetching({ model }: { model: string }) {
+  const now = useStore((s) => s.pulls[model]);
+  return (
+    <div
+      aria-label="Ollama is working"
+      className="flex animate-rise items-center gap-4 text-[15px] leading-6 text-muted"
+    >
+      <span className="truncate">Downloading {modelName(model)}</span>
+      <Progress pull={now && !now.done ? now : { model }} />
+    </div>
+  );
+}
+
 // Failed is a reply that went wrong, with what went wrong under it.
 function Failed({ text, retry }: { text: string; retry?: string }) {
   return (
@@ -1209,9 +1224,8 @@ const pictures: Record<string, string> = {
 
 // ProblemCard is why a reply failed, or couldn't use the web, when it's
 // something the person can fix, such as needing a plan. On the latest one,
-// its buttons fix it, or go on without, with a model here. Once they've been to
-// ollama.com, trying again comes first. For Ollama's cloud, Ollama comes up over
-// its edge.
+// its buttons fix it, or go on without. Once they've been to ollama.com, trying
+// again comes first. For Ollama's cloud, Ollama comes up over its edge.
 function ProblemCard({
   problem,
   retry,
@@ -1224,42 +1238,15 @@ function ProblemCard({
 }) {
   const signedIn = useStore((s) => s.account?.signedIn);
   const model = useStore((s) => s.app?.prefs.model ?? "");
-  const [models] = useKept("models");
   const [went, setWent] = useState(false);
   const { kind, title, detail, link, url } = problem;
   const other = problem.model && problem.model !== model;
-  const local = models?.models.find((m) => !m.cloud && m.installed);
   const fixed = (kind === "signin" && signedIn) || (!web && !isCloud(model));
-  // A model that turned out not to be here downloads from here, and then
-  // answers.
-  const gone =
-    kind === "missing" &&
-    !other &&
-    !!models?.models.some((m) => m.name === model && missing(m));
-  const now = useStore((s) => s.pulls[model]);
-  const going = gone && !!now && !now.done;
-  // waits is the model to answer with once it's here, if it's still the one
-  // picked then.
-  const waits = useRef("");
-  useEffect(() => {
-    if (waits.current !== model || !now?.done) return;
-    waits.current = "";
-    if (retry && !now.error) again(retry);
-  }, [model, now?.done]);
 
   type Button = { label: string; onClick(): void };
   const buttons: Button[] = [];
   // Auto review stopped a command: the card says why, and asks nothing.
-  if (gone) {
-    if (retry && !going)
-      buttons.push({
-        label: now?.error ? "Try again" : "Download",
-        onClick: () => {
-          waits.current = model;
-          pull(model);
-        },
-      });
-  } else if (retry && kind !== "review") {
+  if (retry && kind !== "review") {
     if (!fixed) {
       if (kind === "signin")
         buttons.push({ label: link || "Sign in", onClick: () => signIn() });
@@ -1279,38 +1266,16 @@ function ProblemCard({
       });
     if (!fixed && web)
       buttons.push({ label: "Skip for now", onClick: skipWeb });
-    else if (!fixed && local)
-      buttons.push({
-        label: `Use ${modelName(local.name)}`,
-        onClick: async () => {
-          if (await setPrefs({ model: local.name, effort: "" })) again(retry);
-        },
-      });
   }
   return (
     <div
       className={`${askCard} flex origin-bottom-left animate-arrive items-center gap-5 overflow-hidden p-5`}
     >
       <div className="min-w-0 flex-1">
-        <div className="text-[16px] leading-[22px] font-semibold">
-          {gone
-            ? going
-              ? `Downloading ${modelName(model)}`
-              : `${modelName(model)} isn't downloaded yet`
-            : title}
-        </div>
-        {(gone || detail) && (
+        <div className="text-[16px] leading-[22px] font-semibold">{title}</div>
+        {detail && (
           <div className="mt-1 text-[14px] leading-[1.5] text-muted">
-            {!gone
-              ? detail
-              : now?.error
-                ? `The download stopped: ${now.error}`
-                : "It answers once it's downloaded."}
-          </div>
-        )}
-        {going && (
-          <div className="mt-4 flex">
-            <Progress pull={now} />
+            {detail}
           </div>
         )}
         {buttons.length > 0 && (

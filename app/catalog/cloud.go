@@ -89,7 +89,7 @@ func (p Problem) Notice(name string) Notice {
 	case "team":
 		return Notice{Title: "Your team doesn't allow " + name, Detail: "Ask a team admin for access."}
 	case "missing":
-		return Notice{Title: "Couldn't find " + name, Detail: "Choose another model below, or download it from More models."}
+		return Notice{Title: "Couldn't find " + name, Detail: "Choose another model below."}
 	case "server":
 		return Notice{Title: "Ollama isn't running", Detail: "It may still be starting. Try again in a moment."}
 	case "offline":

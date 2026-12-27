@@ -27,6 +27,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/app/catalog"
@@ -111,17 +113,15 @@ type Server struct {
 	plan string
 	// deleted is the last chat deleted, until it can't be brought back.
 	deleted *view
-	// pulling is how big each model that's downloading is, as far as is known.
-	pulling map[string]int64
-	// gone are the models Ollama lists that turned out not to be here.
-	gone map[string]bool
+	// pulls are the models downloading.
+	pulls map[string]*pull
 	// chosen are the files the person chose to add, by their paths.
 	chosen map[string]bool
 }
 
 // New starts the chats with the saved prefs.
 func New(ctx context.Context, client *api.Client, st *store.Store, host Host) (*Server, error) {
-	s := &Server{Client: client, Events: &Events{}, Store: st, Host: host, history: newHistory(st), pulling: map[string]int64{}, gone: map[string]bool{}, chosen: map[string]bool{}}
+	s := &Server{Client: client, Events: &Events{}, Store: st, Host: host, history: newHistory(st), pulls: map[string]*pull{}, chosen: map[string]bool{}}
 	if u, err := user.Current(); err == nil {
 		// An account may have only a username, which isn't what to call someone.
 		if name := strings.TrimSpace(u.Name); !strings.EqualFold(name, u.Username) {
@@ -137,6 +137,7 @@ func New(ctx context.Context, client *api.Client, st *store.Store, host Host) (*
 	}
 	s.chats = newChats(s.Events, s.history.changed, client, s.name, web)
 	s.chats.ended = s.nameChat
+	s.chats.fetch = s.fetch
 	if host.Notify != nil {
 		s.chats.tell = host.Notify
 	}
@@ -359,9 +360,6 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 	case "model.efforts":
 		e := efforts(ctx, s.Client, a.Model)
 		e.Auto = s.auto(ctx, a.Model)
-		s.mu.Lock()
-		s.gone[catalog.Short(a.Model)] = e.Missing
-		s.mu.Unlock()
 		return e, nil
 	case "chat.usage":
 		o, err := s.ollama(ctx)
@@ -373,7 +371,7 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 		go s.warm()
 		return nil, nil
 	case "model.pull":
-		go s.pull(a.Model)
+		s.pull(a.Model, false)
 		return nil, nil
 	case "model.newer":
 		return map[string]bool{"newer": newer(ctx, a.Model)}, nil
@@ -695,47 +693,116 @@ func (s *Server) UpdateReady() {
 	s.Events.Emit("app.update", map[string]any{"ready": true})
 }
 
-// pull downloads a model, telling the page how far it got.
-func (s *Server) pull(name string) {
+// pull is a model as it downloads.
+type pull struct {
+	// size is how big it is, as far as is known.
+	size int64
+	// done is closed once it's here, or err says why it isn't.
+	done chan struct{}
+	err  error
+	stop context.CancelFunc
+	// waits is how many messages wait for it. One that was asked for by
+	// itself, as on the Models page, goes on without them.
+	waits int
+	asked bool
+}
+
+// downloadError is why a model a message is for couldn't be downloaded.
+type downloadError string
+
+func (e downloadError) Error() string { return string(e) }
+
+// pull starts downloading a model, unless it already is, for a message or by
+// itself.
+func (s *Server) pull(name string, message bool) *pull {
 	s.mu.Lock()
-	_, going := s.pulling[name]
-	if !going {
-		s.pulling[name] = 0
+	defer s.mu.Unlock()
+	p := s.pulls[name]
+	if p == nil {
+		ctx, stop := context.WithCancel(context.Background())
+		p = &pull{done: make(chan struct{}), stop: stop}
+		s.pulls[name] = p
+		go s.download(ctx, name, p)
+	}
+	if message {
+		p.waits++
+	} else {
+		p.asked = true
+	}
+	return p
+}
+
+// fetch downloads a model that a message is for, and waits for it. Once the
+// message doesn't, the download stops if only messages needed it. What there is
+// of it is kept, for the next time.
+func (s *Server) fetch(ctx context.Context, name string) error {
+	p := s.pull(name, true)
+	select {
+	case <-p.done:
+		return p.err
+	case <-ctx.Done():
+	}
+	s.mu.Lock()
+	p.waits--
+	last := p.waits == 0 && !p.asked && s.pulls[name] == p
+	if last {
+		delete(s.pulls, name)
 	}
 	s.mu.Unlock()
-	if going {
-		return
+	if last {
+		p.stop()
+		s.Events.Emit("model.pull", map[string]any{"model": name, "done": true})
 	}
+	return ctx.Err()
+}
+
+// download downloads a model, telling the page how far it got.
+func (s *Server) download(ctx context.Context, name string, p *pull) {
+	defer p.stop()
 	// Its parts are named only as they begin, so all of it is asked for first.
 	size := downloadSize(name)
 	done := map[string]int64{}
 	total := map[string]int64{}
-	err := s.Client.Pull(context.Background(), &api.PullRequest{Model: name}, func(p api.ProgressResponse) error {
-		if p.Digest != "" {
-			done[p.Digest], total[p.Digest] = p.Completed, p.Total
+	tell := func(fields map[string]any) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.pulls[name] == p {
+			fields["model"] = name
+			s.Events.Emit("model.pull", fields)
+		}
+	}
+	err := s.Client.Pull(ctx, &api.PullRequest{Model: name}, func(r api.ProgressResponse) error {
+		if r.Digest != "" {
+			done[r.Digest], total[r.Digest] = r.Completed, r.Total
 		}
 		var c, t int64
 		for d := range total {
 			c, t = c+done[d], t+total[d]
 		}
-		t = max(t, size)
 		s.mu.Lock()
-		s.pulling[name] = t
+		p.size = max(t, size)
 		s.mu.Unlock()
-		s.Events.Emit("model.pull", map[string]any{"model": name, "completed": c, "total": t})
+		tell(map[string]any{"completed": c, "total": max(t, size)})
 		return nil
 	})
+	fields := map[string]any{"done": true}
+	if err != nil {
+		why := pullError(err.Error())
+		p.err, fields["error"] = downloadError(sentence(why)), why
+	}
+	tell(fields)
 	s.mu.Lock()
-	delete(s.pulling, name)
-	if err == nil {
-		delete(s.gone, catalog.Short(name))
+	if s.pulls[name] == p {
+		delete(s.pulls, name)
 	}
 	s.mu.Unlock()
-	fields := map[string]any{"model": name, "done": true}
-	if err != nil {
-		fields["error"] = pullError(err.Error())
-	}
-	s.Events.Emit("model.pull", fields)
+	close(p.done)
+}
+
+// sentence is a reason as a sentence of its own.
+func sentence(s string) string {
+	r, n := utf8.DecodeRuneInString(s)
+	return strings.TrimSuffix(string(unicode.ToUpper(r))+s[n:], ".") + "."
 }
 
 // pullError is why a download stopped, in plain words if it's something the
@@ -746,6 +813,9 @@ func pullError(text string) string {
 	}
 	if strings.Contains(text, "no space left") || strings.Contains(text, "not enough space") {
 		return "there isn't enough room on the disk"
+	}
+	if strings.Contains(text, "file does not exist") {
+		return "there's no model by that name on ollama.com"
 	}
 	return text
 }

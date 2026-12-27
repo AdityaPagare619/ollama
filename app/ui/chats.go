@@ -4,6 +4,7 @@ package ui
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"net/url"
 	"path/filepath"
@@ -126,6 +127,8 @@ type Summary struct {
 	// Edited is the block of the message last edited, while that can be
 	// undone.
 	Edited string `json:"edited,omitempty"`
+	// Downloading says its model is downloading, to answer.
+	Downloading bool `json:"downloading,omitempty"`
 	// Naming says the title is the first message's for now: its model
 	// names the chat once it has answered.
 	Naming bool `json:"naming,omitempty"`
@@ -206,6 +209,8 @@ type chats struct {
 	up    bool
 
 	client *api.Client
+	// fetch downloads a model, and waits for it.
+	fetch func(ctx context.Context, model string) error
 	// person is the person's name, for the model.
 	person string
 	// web says whether chats may search the web and read pages, which goes
@@ -614,6 +619,7 @@ func (v *view) summary() Summary {
 		s.Edited = v.past.block
 	}
 	s.Naming = v.naming
+	s.Downloading = v.turn != nil && v.turn.downloading
 	if v.used > 0 && v.window > 0 {
 		c := newContext(v.used, v.window)
 		s.Context = &c

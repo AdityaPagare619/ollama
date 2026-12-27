@@ -10,13 +10,7 @@ import {
 import { flushSync } from "react-dom";
 import { call } from "./bridge";
 import { Commands, listSkills, word, type Handle } from "./Commands";
-import {
-  ContextMenu,
-  Downloading,
-  FolderButton,
-  ModeMenu,
-  ModelMenu,
-} from "./Pickers";
+import { ContextMenu, FolderButton, ModeMenu, ModelMenu } from "./Pickers";
 import { Picture } from "./Picture";
 import { Greeting, Hello, IncognitoNote } from "./Start";
 import {
@@ -368,7 +362,6 @@ export function Composer({
           {works && <ModeMenu />}
           {works && <FolderButton />}
           <span className="flex-1" />
-          <Downloading />
           <ModelMenu />
           <ContextMenu />
         </div>

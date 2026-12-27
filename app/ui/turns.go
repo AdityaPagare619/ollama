@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -84,6 +85,8 @@ type turn struct {
 	skill string
 	// tools are those the model has.
 	tools *agent.Registry
+	// downloading says it waits for its model to download.
+	downloading bool
 }
 
 func (t *turn) has(tool string) bool {
@@ -209,6 +212,7 @@ func (cs *chats) send(id string, m message, p Prefs) error {
 		v.next++
 		v.queue = append(v.queue, queued{id: "q" + strconv.Itoa(v.next), m: m, p: p})
 		cs.queueChanged(v)
+		v.moveOn()
 		for block, w := range t.waiting {
 			delete(t.waiting, block)
 			if b := v.block(block); b != nil {
@@ -226,6 +230,16 @@ func (cs *chats) send(id string, m message, p Prefs) error {
 	}
 	cs.start(v, m, p)
 	return nil
+}
+
+// moveOn gives up on a model that's downloading once there's a message for
+// another. The lock is held.
+func (v *view) moveOn() {
+	t := v.turn
+	if t.downloading && slices.ContainsFunc(v.queue, func(q queued) bool { return q.p.Model != t.p.Model }) {
+		t.stopped = true
+		t.cancel()
+	}
 }
 
 // folderGone says if the folder a chat works in isn't there anymore. Ollama's
@@ -775,7 +789,11 @@ func (cs *chats) run(ctx context.Context, v *view, t *turn, c chat, user api.Mes
 	}
 	if err != nil && !t.stopped && !t.failed && !errors.Is(err, context.Canceled) {
 		t.failed = true
-		cs.add(v, failure(err.Error(), c.Model))
+		b := failure(err.Error(), c.Model)
+		if errors.As(err, new(downloadError)) {
+			b = problem("missing", c.Model, catalog.Notice{Title: "Couldn't download " + modelName(c.Model), Detail: err.Error()})
+		}
+		cs.add(v, b)
 	}
 	if refused && !t.stopped {
 		t.failed = true
@@ -910,7 +928,7 @@ func (cs *chats) agent(ctx context.Context, v *view, t *turn, c chat, user api.M
 	loading := time.AfterFunc(time.Second, func() {
 		cs.mu.Lock()
 		defer cs.mu.Unlock()
-		if v.turn == t {
+		if v.turn == t && !t.downloading {
 			v.note = "Loading " + modelName(c.Model)
 			cs.changed(v)
 		}
@@ -944,15 +962,46 @@ func (cs *chats) agent(ctx context.Context, v *view, t *turn, c chat, user api.M
 }
 
 // session loads a chat's model, which tells how much it can see, and sets the
-// agent up for it.
+// agent up for it. One that isn't here downloads first.
 func (cs *chats) session(ctx context.Context, c chat, k keeper) (*agent.Session, agent.RunOptions, string, error) {
 	name := agent.ModelID(c.Model)
 	if !catalog.IsCloud(c.Model) && !modelref.HasExplicitCloudSource(name) {
-		if err := cs.client.Chat(ctx, &api.ChatRequest{Model: name}, func(api.ChatResponse) error { return nil }); err != nil {
+		load := func() error {
+			return cs.client.Chat(ctx, &api.ChatRequest{Model: name}, func(api.ChatResponse) error { return nil })
+		}
+		err := load()
+		if notHere(err) {
+			k.downloading(true, "")
+			if err = cs.fetch(ctx, c.Model); err == nil {
+				k.downloading(false, "Loading "+modelName(c.Model))
+				err = load()
+			}
+		}
+		if err != nil {
 			return nil, agent.RunOptions{}, "", err
 		}
 	}
 	return cs.setUp(ctx, c, k)
+}
+
+// notHere says an error is Ollama's for a model that isn't here.
+func notHere(err error) bool {
+	var status api.StatusError
+	return errors.As(err, &status) && status.StatusCode == http.StatusNotFound
+}
+
+// downloading says a turn waits for its model to download, or has it, and what
+// it does then.
+func (k keeper) downloading(on bool, note string) {
+	k.cs.mu.Lock()
+	defer k.cs.mu.Unlock()
+	if k.v.turn != k.t {
+		return
+	}
+	// It names the chat once it's here.
+	k.t.downloading, k.v.note, k.v.naming = on, note, false
+	k.v.moveOn()
+	k.cs.changed(k.v)
 }
 
 // setUp sets the agent up for a chat's model as ollama run does: its

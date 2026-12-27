@@ -64,7 +64,6 @@ export function useEfforts(): { levels: string[]; level: string } {
         efforts.set(model, e);
         setSaid(e);
         foundAuto(model, !!e.auto);
-        if (e.missing) refresh("models").catch(() => {});
       })
       .catch(() => {});
     // How much context a model here has is known once it's loaded, as a
@@ -100,25 +99,6 @@ export function useModels(): Model[] {
 
 // shortlist is how many models the model menu offers first.
 const shortlist = 4;
-
-// Downloading says, beside the model in use, how far it's downloaded.
-export function Downloading() {
-  const model = useStore((s) => s.app?.prefs.model);
-  const pull = useStore((s) => s.pulls[model ?? ""]);
-  const [list] = useKept("models");
-  if (
-    !pull ||
-    pull.done ||
-    !list?.models.some((m) => m.name === model && !m.cloud && !m.installed)
-  ) {
-    return null;
-  }
-  return (
-    <span className="shrink-0 px-1 text-[13px] whitespace-nowrap text-muted tabular-nums">
-      Downloading {percent(pull)}
-    </span>
-  );
-}
 
 // percent is how far a model's downloaded.
 const percent = (p: Pull) =>
@@ -223,7 +203,7 @@ export function ModelMenu() {
     !m.cloud &&
     !m.installed &&
     !progress(m) && (
-      <span className="text-subtle" title="Downloads when picked">
+      <span className="text-subtle" title="Downloads when you send a message">
         <Icon name="arrow.down.circle" size={12.5} />
       </span>
     );

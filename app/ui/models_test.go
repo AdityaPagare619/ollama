@@ -9,9 +9,12 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/app/catalog"
 )
 
@@ -202,54 +205,97 @@ func TestModelsHere(t *testing.T) {
 	}
 }
 
-// TestModelGone checks a model Ollama lists, and then can't find, counts as not
-// downloaded once it's been asked about, until it's downloaded.
-func TestModelGone(t *testing.T) {
+// TestDownload checks a chat downloads a model that isn't here as part of its
+// reply, which stopping it stops, and so does a message for another model.
+func TestDownload(t *testing.T) {
 	var here atomic.Bool
+	var asked []string
+	var mu sync.Mutex
+	pulling, stopped, finish := make(chan bool, 5), make(chan bool, 5), make(chan string, 1)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/tags":
-			fmt.Fprint(w, `{"models":[{"name":"llama3.1:latest","model":"llama3.1:latest","size":4920753328,"capabilities":["completion"]}]}`)
-		case "/api/show":
-			if !here.Load() {
-				w.WriteHeader(http.StatusNotFound)
-				fmt.Fprint(w, `{"error":"model 'llama3.1' not found"}`)
-				return
+		var req api.ChatRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		switch {
+		case r.URL.Path == "/":
+		case r.URL.Path == "/api/pull":
+			fmt.Fprintln(w, `{"status":"pulling","digest":"sha256:a","total":100,"completed":40}`)
+			w.(http.Flusher).Flush()
+			pulling <- true
+			select {
+			case last := <-finish:
+				here.Store(strings.Contains(last, "success"))
+				fmt.Fprintln(w, last)
+			case <-r.Context().Done():
+				stopped <- true
 			}
-			fmt.Fprint(w, `{"capabilities":["completion"]}`)
-		case "/api/pull":
-			here.Store(true)
-			fmt.Fprintln(w, `{"status":"success"}`)
-		default:
+		case r.URL.Path != "/api/chat" && r.URL.Path != "/api/show":
 			http.NotFound(w, r)
+		case req.Model == "big" && !here.Load():
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"model 'big' not found"}`)
+		case r.URL.Path == "/api/show":
+			fmt.Fprint(w, `{"capabilities":["completion"]}`)
+		default:
+			if n := len(req.Messages); n > 0 && req.Messages[0].Content != namePrompt {
+				mu.Lock()
+				asked = append(asked, req.Model+": "+req.Messages[n-1].Content)
+				mu.Unlock()
+			}
+			fmt.Fprintf(w, `{"model":%q,"message":{"role":"assistant","content":"Hello."},"done":true,"done_reason":"stop"}`+"\n", req.Model)
 		}
 	}))
 	defer ts.Close()
 	t.Setenv("OLLAMA_HOST", ts.URL)
+	was := OllamaDotCom
+	OllamaDotCom = ts.URL
+	defer func() { OllamaDotCom = was }()
 	s := newServer(t, filepath.Join(t.TempDir(), "db.sqlite"))
 	defer s.Close()
-	installed := func() bool {
-		for _, m := range handle[ModelList](t, s, "model.list", nil).Models {
-			if m.Name == "llama3.1" {
-				return m.Installed
-			}
-		}
-		t.Fatal("it isn't listed")
-		return false
+	c := handle[Summary](t, s, "chat.new", nil)
+	id := map[string]string{"id": c.ID}
+	send := func(text, model string) {
+		handle[any](t, s, "chat.send", map[string]string{"id": c.ID, "text": text, "model": model})
 	}
-	ask := map[string]string{"model": "llama3.1"}
-	if !installed() {
-		t.Error("it's not downloaded, though Ollama lists it and nobody's asked")
+	downloading := func(id string) bool {
+		return handle[Snapshot](t, s, "chat.open", map[string]string{"id": id}).Chat.Downloading
 	}
-	if e := handle[Efforts](t, s, "model.efforts", ask); !e.Missing || installed() {
-		t.Errorf("missing = %t, installed = %t once it can't be found", e.Missing, installed())
+
+	send("one", "big")
+	<-pulling
+	if !downloading(c.ID) {
+		t.Error("it doesn't say it's downloading")
 	}
-	s.pull("llama3.1")
-	if !installed() {
-		t.Error("it's not downloaded after its download")
+	handle[any](t, s, "chat.stop", id)
+	<-stopped
+
+	// Two chats that need it share one download, which one of them leaving
+	// doesn't stop.
+	send("two", "big")
+	<-pulling
+	other := handle[Summary](t, s, "chat.new", nil)
+	handle[any](t, s, "chat.send", map[string]string{"id": other.ID, "text": "also", "model": "big"})
+	for !downloading(other.ID) {
+		time.Sleep(time.Millisecond)
 	}
-	if e := handle[Efforts](t, s, "model.efforts", ask); e.Missing {
-		t.Error("it's missing after its download")
+	send("three", "fake")
+	waitDone(t, s, c.ID)
+	finish <- `{"status":"success"}`
+	waitDone(t, s, other.ID)
+	send("four", "big")
+	waitDone(t, s, c.ID)
+	mu.Lock()
+	if got := strings.Join(asked, ", "); got != "fake: three, big: also, big: four" {
+		t.Errorf("the models were asked %q", got)
+	}
+	mu.Unlock()
+
+	// It says why one that couldn't be downloaded couldn't.
+	here.Store(false)
+	finish <- `{"error":"pull model manifest: file does not exist"}`
+	send("five", "big")
+	b := waitFor(t, s, c.ID, func(b Block) bool { return b.Kind == "error" })
+	if b.Problem == nil || b.Text != "Couldn't download Big. There's no model by that name on ollama.com." {
+		t.Errorf("it says %q, %+v", b.Text, b.Problem)
 	}
 }
 
