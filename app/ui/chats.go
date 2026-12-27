@@ -213,8 +213,6 @@ type chats struct {
 	signedOut func() bool
 	// fetch downloads a model, and waits for it.
 	fetch func(ctx context.Context, model string) error
-	// person is the person's name, for the model.
-	person string
 	// web says whether chats may search the web and read pages, which goes
 	// through ollama.com.
 	web func() bool
@@ -265,8 +263,8 @@ type view struct {
 	conversation
 }
 
-func newChats(events *Events, saved func(string), client *api.Client, person string, web func() bool) *chats {
-	return &chats{events: events, saved: saved, client: client, person: person, web: web, views: make(map[string]*view)}
+func newChats(events *Events, saved func(string), client *api.Client, web func() bool) *chats {
+	return &chats{events: events, saved: saved, client: client, web: web, views: make(map[string]*view)}
 }
 
 // finish closes a reply, with the files it changed.

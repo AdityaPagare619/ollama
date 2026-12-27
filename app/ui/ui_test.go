@@ -46,6 +46,8 @@ type model struct {
 	loaded atomic.Int64
 	// evals is how many tokens it says a reply took, if it does.
 	evals int
+	// system is its own system prompt.
+	system string
 }
 
 // shell is what the tool that runs commands goes by here.
@@ -60,7 +62,7 @@ func (m *model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if m.vision.Load() {
 			capabilities += `,"vision"`
 		}
-		fmt.Fprintf(w, `{"capabilities":[%s],"model_info":{"general.architecture":"fake","fake.context_length":8192}}`, capabilities)
+		fmt.Fprintf(w, `{"capabilities":[%s],"model_info":{"general.architecture":"fake","fake.context_length":8192},"system":%q}`, capabilities, m.system)
 		return
 	case "/api/ps":
 		models := []api.ProcessModelResponse{}
@@ -135,6 +137,44 @@ func (m *model) last() string {
 		return ""
 	}
 	return m.requests[len(m.requests)-1]
+}
+
+// TestSystemPrompt checks a model gets its own system prompt and none from the
+// app, and in agent mode the agent's too.
+func TestSystemPrompt(t *testing.T) {
+	for _, system := range []string{"", "Talk like a pirate."} {
+		for _, on := range []bool{false, true} {
+			fake := &model{system: system}
+			ts := httptest.NewServer(fake)
+			defer ts.Close()
+			t.Setenv("OLLAMA_HOST", ts.URL)
+			s := newServer(t, filepath.Join(t.TempDir(), "db.sqlite"))
+			defer s.Close()
+			p := handle[State](t, s, "app.state", nil).Prefs
+			p.Agent = on
+			handle[any](t, s, "prefs.set", map[string]any{"prefs": p})
+			chat := handle[Summary](t, s, "chat.new", nil)
+			handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "hello"})
+			waitDone(t, s, chat.ID)
+
+			var req api.ChatRequest
+			json.Unmarshal([]byte(fake.last()), &req)
+			got := ""
+			if req.Messages[0].Role == "system" {
+				got = req.Messages[0].Content
+			}
+			if on {
+				var isAgent bool
+				if got, _, isAgent = strings.Cut(got, "You are Ollama, a helpful assistant."); !isAgent {
+					t.Errorf("in agent mode, no agent's prompt: %q", req.Messages[0].Content)
+				}
+				got = strings.TrimSpace(got)
+			}
+			if got != system {
+				t.Errorf("agent mode %v: the system prompt is %q, want %q", on, got, system)
+			}
+		}
+	}
 }
 
 // newServer starts a Server on the stand-in model, with the app's

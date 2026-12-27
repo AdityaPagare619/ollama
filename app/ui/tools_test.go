@@ -70,8 +70,8 @@ func TestAgentOff(t *testing.T) {
 			t.Errorf("the model sees a call: %+v", m)
 		}
 	}
-	if got := strings.Join(roles, " "); got != "system user assistant user" || !strings.Contains(req.Messages[1].Content, "from-before") {
-		t.Errorf("the model sees %s: %q", got, req.Messages[1].Content)
+	if got := strings.Join(roles, " "); got != "user assistant user" || !strings.Contains(req.Messages[0].Content, "from-before") {
+		t.Errorf("the model sees %s: %q", got, req.Messages[0].Content)
 	}
 
 	// Turned off while a reply works, it's off for what's sent from then on,

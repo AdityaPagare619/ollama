@@ -80,6 +80,9 @@ func (cs *chats) request(ctx context.Context, id, block string, p Prefs) (*api.C
 	for i := range messages {
 		messages[i].Images = onWhite(messages[i].Images)
 	}
-	req.Messages = append([]api.Message{{Role: "system", Content: opts.SystemPrompt}}, messages...)
+	req.Messages = messages
+	if opts.SystemPrompt != "" {
+		req.Messages = append([]api.Message{{Role: "system", Content: opts.SystemPrompt}}, messages...)
+	}
 	return req, nil
 }

@@ -207,13 +207,3 @@ func (cs *chats) branchOff(ctx context.Context, v *view, t *turn, c chat) (chat,
 	}
 	return c, err
 }
-
-// aboutWorktree tells the model its folder is a worktree.
-func aboutWorktree(folder string) string {
-	_, from := madeFrom(folder)
-	if from == "" {
-		return ""
-	}
-	on := branch(folder)
-	return fmt.Sprintf("\nThis folder is a Git worktree made for this conversation, on the branch %s. It's a copy of the last commit of the user's own folder, %s, which your work here doesn't change. When the user asks for the work there, commit it here, then run: git -C %q merge %s", on, from, from, on)
-}

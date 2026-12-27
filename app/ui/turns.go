@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -23,7 +22,6 @@ import (
 	"github.com/ollama/ollama/agent/tools"
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/app/catalog"
-	"github.com/ollama/ollama/envconfig"
 	"github.com/ollama/ollama/internal/modelref"
 )
 
@@ -1042,23 +1040,18 @@ func (cs *chats) setUp(ctx context.Context, c chat, k keeper) (*agent.Session, a
 		SupportsImages: sees,
 		Compactor:      &agent.SimpleCompactor{Client: cs.client, Options: agent.CompactionOptions{ContextWindowTokens: window}},
 	}
-	opts := agent.RunOptions{ChatID: c.ID, Model: name}
+	opts := agent.RunOptions{ChatID: c.ID, Model: name, SystemPrompt: show.System}
 	// The effort saved may be one for another model, which this one can't do.
 	if slices.Contains(offered(show).Levels, c.Effort) {
 		opts.Think = think(c.Effort)
 	}
 	p := k.t.p
 	usesTools := agent.SupportsTasks(show.Capabilities)
-	system := strings.TrimSpace(show.System + "\n\n" + cs.instructions(name, cloud, show.System != "", usesTools && !p.Agent))
-	if p.Agent {
-		system += aboutWorktree(c.Folder)
-	}
 	cs.mu.Lock()
 	web := p.WebSearch && online && !k.v.noWeb
 	cs.mu.Unlock()
 	if !usesTools || (!p.Agent && !web) {
 		s.DisableTools = true
-		opts.SystemPrompt = system
 		return s, opts, reviewer, nil
 	}
 	s.Tools = &agent.Registry{}
@@ -1076,7 +1069,6 @@ func (cs *chats) setUp(ctx context.Context, c chat, k keeper) (*agent.Session, a
 		}
 	}
 	if !p.Agent {
-		opts.SystemPrompt = system
 		return s, opts, reviewer, nil
 	}
 	if skills, _ := agent.LoadDefaultSkills(c.Folder); skills != nil && len(skills.List()) > 0 {
@@ -1084,7 +1076,7 @@ func (cs *chats) setUp(ctx context.Context, c chat, k keeper) (*agent.Session, a
 		s.Tools.Register(&tools.Skill{Catalog: skills})
 		opts.SkillName = k.t.skill
 	}
-	opts.SystemPrompt = agent.TaskPrompt(system, c.Folder, s.Tools, s.Skills, window)
+	opts.SystemPrompt = agent.TaskPrompt(show.System, c.Folder, s.Tools, s.Skills, window)
 	return s, opts, reviewer, nil
 }
 
@@ -1180,50 +1172,6 @@ func (cs *chats) window(ctx context.Context, show *api.ShowResponse, name string
 		}
 	}
 	return cmp.Or(n, 8192), 0
-}
-
-// instructions tell the model which it is, since models guess, and where it
-// runs, so one in the cloud doesn't say that what it's told stays on the
-// computer. One made to be someone else (persona) isn't told its name. One
-// that isn't in agent mode (off) knows it can't work with files.
-func (cs *chats) instructions(name string, cloud, persona, off bool) string {
-	who := "You are " + modelName(name) + ", running "
-	if persona || strings.Contains(name, "/") {
-		who = "You run "
-	}
-	where := "in the Ollama app."
-	if here() {
-		where = "on the user's computer, in the Ollama app."
-	}
-	if cloud {
-		where = "in Ollama's cloud. They talk to you in the Ollama app, which sends what they write and attach to the cloud for you to answer and doesn't keep it there."
-	}
-	if off {
-		where += " You can't work with files or run commands in this chat."
-	}
-	if !off {
-		where += " Ollama asks the user before tool calls that change anything."
-	}
-	return who + where + "\n" + cs.about()
-}
-
-// here says models that aren't in the cloud run on this computer, rather than
-// on one OLLAMA_HOST names.
-func here() bool {
-	host := envconfig.Host().Hostname()
-	ip := net.ParseIP(host)
-	return host == "localhost" || ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
-}
-
-// about tells the model the day, who the person is, and how to write.
-func (cs *chats) about() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Today is %s.", time.Now().Format("Monday, January 2, 2006"))
-	if cs.person != "" {
-		b.WriteString(" The user's name is " + cs.person + ".")
-	}
-	b.WriteString("\nAnswer in short, plain sentences. Use numbered lists for steps and bullets for items. Use **bold** for key numbers. Do not use tables.")
-	return b.String()
 }
 
 // think is the think value for an effort: off, on, or one of the model's

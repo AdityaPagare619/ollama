@@ -132,7 +132,7 @@ func New(ctx context.Context, client *api.Client, st *store.Store, host Host) (*
 		disabled, _, err := st.CloudStatus()
 		return err == nil && !disabled
 	}
-	s.chats = newChats(s.Events, s.history.changed, client, s.name, web)
+	s.chats = newChats(s.Events, s.history.changed, client, web)
 	s.chats.ended = s.nameChat
 	s.chats.fetch = s.fetch
 	s.chats.signedOut = s.signedOut.Load
