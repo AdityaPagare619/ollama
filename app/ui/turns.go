@@ -116,11 +116,17 @@ type message struct {
 // forModel is the message as the model gets it: in agent mode, where its
 // files are too, to work on them.
 func (m message) forModel(agentMode bool) api.Message {
-	text := m.text + m.files
+	var paths []string
 	if agentMode {
-		text += attachedNote(m.paths)
+		paths = m.paths
 	}
-	return api.Message{Role: "user", Content: strings.TrimSpace(text), Images: m.images}
+	return api.Message{Role: "user", Content: withText(m.files, paths, m.text), Images: m.images}
+}
+
+// withText is what a message's files say and where they are, and then what the
+// person says. Before a long file, a small model forgets it.
+func withText(files string, paths []string, text string) string {
+	return strings.TrimSpace(files + attachedNote(paths) + "\n\n" + text)
 }
 
 // queued is a message sent while the chat worked, with the prefs it was

@@ -485,7 +485,8 @@ func earlier(kept []store.Message) []api.Message {
 				messages = summarized(messages, r)
 			}
 		case m.Role == "user":
-			msg := api.Message{Role: "user", Content: m.Content}
+			msg := api.Message{Role: "user"}
+			var files string
 			var paths []string
 			s := filesSent(m)
 			for i, f := range m.Attachments {
@@ -499,14 +500,14 @@ func earlier(kept []store.Message) []api.Message {
 				if isImage(data) {
 					msg.Images = append(msg.Images, data)
 				} else if hasPath && len(data) > 0 {
-					msg.Content += inline(name, string(data))
+					files += inline(name, string(data))
 				} else if text, ok := textOf(name, data); ok {
-					msg.Content += inline(name, text)
+					files += inline(name, text)
 				} else if !hasPath || !s.Told {
-					msg.Content += "\n[The user attached " + name + ", which can't be read.]"
+					files += "\n[The user attached " + name + ", which can't be read.]"
 				}
 			}
-			msg.Content = strings.TrimSpace(msg.Content + attachedNote(paths))
+			msg.Content = withText(files, paths, m.Content)
 			messages = append(messages, msg)
 		case m.Role == "assistant" && len(m.ToolCalls) > 0:
 			for _, call := range m.ToolCalls {

@@ -74,7 +74,7 @@ func TestHistoryKeepsBlocks(t *testing.T) {
 		"assistant calls edit", "tool: Updated cart.js (1 edit, 1 replacement).",
 		"assistant: Found **2** bugs.",
 		// Outside agent mode, it isn't told where a file is.
-		"user: and this" + inline("a.pdf", "buy milk"),
+		"user: " + strings.TrimSpace(inline("a.pdf", "buy milk")) + "\n\nand this",
 	}; !slices.Equal(sees, want) {
 		t.Errorf("the model sees %q, want %q", sees, want)
 	}
@@ -148,7 +148,7 @@ func TestHistoryReadsOldChats(t *testing.T) {
 	if e := blocks[7]; e.Model != "gemma4" {
 		t.Errorf("second turn's end = %+v", e)
 	}
-	if len(said) != 4 || said[0].Content != "search the web\n--- File: notes.txt ---\nx\n--- End of notes.txt ---" ||
+	if len(said) != 4 || said[0].Content != "--- File: notes.txt ---\nx\n--- End of notes.txt ---\n\nsearch the web" ||
 		said[1].Content != "Here's what I found." || said[2].Content != "what's this?" || len(said[2].Images) != 1 {
 		t.Errorf("the model sees %+v", said)
 	}
