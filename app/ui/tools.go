@@ -117,6 +117,9 @@ func webProblem(text string) *Problem {
 	}
 	n := p.Notice("web search")
 	n.Title = capital(n.Title)
+	if p.Kind == "signin" {
+		n.Detail = "An account is free. Web search requires a plan or usage credits."
+	}
 	return &Problem{Kind: p.Kind, Notice: n}
 }
 
