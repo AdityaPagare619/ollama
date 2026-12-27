@@ -192,21 +192,25 @@ export function ModelMenu() {
     if (!p || p.done) return undefined;
     return percent(p);
   };
-  // which tells a model from another that goes by the same name.
+  // which tells a model from another that goes by the same name, and isn't in
+  // the cloud, as its mark says that.
   const which = (m: Model) =>
-    all.some((o) => o !== m && modelName(o.name) === modelName(m.name))
-      ? m.cloud
-        ? "Cloud"
-        : (m.name.split(":")[1] ?? "latest")
-      : undefined;
-  const mark = (m: Model) =>
     !m.cloud &&
-    !m.installed &&
-    !progress(m) && (
-      <span className="text-subtle" title="Downloads when you send a message">
-        <Icon name="arrow.down.circle" size={12.5} />
+    all.some((o) => o !== m && modelName(o.name) === modelName(m.name))
+      ? (m.name.split(":")[1] ?? "latest")
+      : undefined;
+  const mark = (m: Model) => {
+    const downloads = !m.cloud && !m.installed && !progress(m);
+    if (!m.cloud && !downloads) return null;
+    return (
+      <span
+        className="flex shrink-0 text-subtle"
+        title={m.cloud ? "Cloud" : "Downloads when you send a message"}
+      >
+        <Icon name={m.cloud ? "cloud" : "arrow.down.circle"} size={12.5} />
       </span>
     );
+  };
 
   return (
     <>
@@ -413,7 +417,8 @@ function MoreModels({
           onChange={(e) => {
             const q = e.target.value;
             const box = input.current!.closest<HTMLElement>("[role=menu]")!;
-            box.style.width ||= box.offsetWidth + "px";
+            // Letters drawn apart take a little more room than together.
+            box.style.width ||= box.offsetWidth + 2 + "px";
             box.style.height ||= box.offsetHeight + "px";
             onQuery(q);
             const typed = plain(q);
