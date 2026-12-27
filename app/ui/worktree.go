@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -64,6 +65,10 @@ func newWorktree(ctx context.Context, folder, title string) (string, error) {
 	if err := os.MkdirAll(worktrees(), 0o755); err != nil {
 		return "", err
 	}
+	data, err := json.Marshal(origin{Folder: folder})
+	if err != nil {
+		return "", err
+	}
 	var top, branch string
 	for n := 1; ; n++ {
 		name := slug(title)
@@ -71,23 +76,25 @@ func newWorktree(ctx context.Context, folder, title string) (string, error) {
 			name = fmt.Sprintf("%s-%d", name, n)
 		}
 		top, branch = filepath.Join(worktrees(), filepath.Base(repo)+"-"+name), branchPrefix+name
+		// The file by it comes first, and only once: two chats that begin
+		// together don't get the same name.
+		if err := create(top+".json", data); errors.Is(err, fs.ErrExist) {
+			continue
+		} else if err != nil {
+			return "", err
+		}
 		_, taken := os.Lstat(top)
 		_, unknown := git(ctx, repo, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
 		if taken != nil && unknown != nil {
 			break
 		}
+		os.Remove(top + ".json")
 	}
-	data, err := json.Marshal(origin{Folder: folder})
-	if err != nil {
+	if _, err := git(ctx, repo, "branch", "--quiet", "--no-track", branch, "HEAD"); err != nil {
+		os.Remove(top + ".json")
 		return "", err
 	}
-	if err := os.WriteFile(top+".json", data, 0o644); err != nil {
-		return "", err
-	}
-	if _, err := git(ctx, repo, "worktree", "add", "--quiet", "-b", branch, top, "HEAD"); err != nil {
+	if _, err := git(ctx, repo, "worktree", "add", "--quiet", top, branch); err != nil {
 		// What there is of it goes: neither it nor its branch was there before.
 		ctx := context.WithoutCancel(ctx)
 		os.RemoveAll(top)
@@ -100,6 +107,16 @@ func newWorktree(ctx context.Context, folder, title string) (string, error) {
 		return filepath.Join(top, rel), nil
 	}
 	return top, nil
+}
+
+// create writes a file that isn't there yet.
+func create(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	return errors.Join(err, f.Close())
 }
 
 // slug is a title's first few words, for the name of a branch.

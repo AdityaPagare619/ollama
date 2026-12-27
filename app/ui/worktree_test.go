@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -73,13 +74,19 @@ func TestSweep(t *testing.T) {
 		t.Helper()
 		folder, err := newWorktree(t.Context(), sub, title)
 		if err != nil {
-			t.Fatal(err)
+			t.Error(err)
 		}
 		return folder
 	}
-	used, clean, dirty, ahead, again := make("Used"), make("Clean"), make("Dirty"), make("Ahead"), make("Clean")
-	if clean == again {
-		t.Fatal("two worktrees share a folder")
+	used, dirty, ahead := make("Used"), make("Dirty"), make("Ahead")
+	// Two chats that begin together with the same words don't share one.
+	var clean, again string
+	var both sync.WaitGroup
+	both.Go(func() { clean = make("Clean") })
+	both.Go(func() { again = make("Clean") })
+	both.Wait()
+	if clean == again || !isFolder(clean) || !isFolder(again) {
+		t.Fatalf("made %q and %q", clean, again)
 	}
 	put(t, filepath.Join(dirty, "new.txt"), "not committed\n")
 	put(t, filepath.Join(ahead, "a.txt"), "committed\n")
