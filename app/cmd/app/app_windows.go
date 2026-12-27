@@ -98,6 +98,10 @@ func quit() {
 }
 
 func (app *appCallbacks) DoUpdate() {
+	// Replies under way are kept as cut off, before the server goes, so the
+	// person can go on with them after.
+	page.Close()
+
 	// Safeguard in case we have requests in flight that need to drain...
 	slog.Info("Waiting for server to shutdown")
 
@@ -105,6 +109,15 @@ func (app *appCallbacks) DoUpdate() {
 
 	if err := updater.DoUpgrade(true); err != nil { //nolint:staticcheck,nolintlint // DoUpgrade may always return non-nil on Windows
 		slog.Warn(fmt.Sprintf("upgrade attempt failed: %s", err))
+		// Everything's stopped by now, so Ollama starts again as it was.
+		exe, err := os.Executable()
+		if err == nil {
+			err = exec.Command(exe).Start()
+		}
+		if err != nil {
+			slog.Error("failed to start Ollama again", "error", err)
+		}
+		os.Exit(1)
 	}
 }
 
