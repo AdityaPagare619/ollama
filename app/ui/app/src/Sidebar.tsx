@@ -61,6 +61,7 @@ export function Sidebar() {
   const found = listed({ chats, search, said });
   const [all, setAll] = useState(false);
   const [old, setOld] = useState(false);
+  if (!all && found.findIndex((c) => c.id === selected) >= few) setAll(true);
   const archived = search ? [] : chats.filter((c) => c.archived);
   const some = all || search ? found : found.slice(0, few);
   // A new chat has a place in the list from the start, under those pinned: the
@@ -80,6 +81,13 @@ export function Sidebar() {
     list.current?.querySelector<HTMLElement>(`[data-row="${selected}"]`),
   );
   searched.current = search;
+
+  // The open chat's row stays in view as the hotkeys go up and down the list.
+  useLayoutEffect(() => {
+    list.current
+      ?.querySelector(`[data-row="${selected}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
 
   // A line under the top, once it's scrolled, and over the foot while there's
   // more below, say the list goes on. Its extra pixel doesn't count.
@@ -374,7 +382,7 @@ function Fresh({ id }: { id: string }) {
       type="button"
       data-row={id}
       onClick={() => show("chat")}
-      className="relative flex h-8 w-full shrink-0 items-center rounded-[10px] px-2.5 text-left text-[13.5px] leading-[18px]"
+      className="relative flex h-8 w-full shrink-0 scroll-my-2 items-center rounded-[10px] px-2.5 text-left text-[13.5px] leading-[18px]"
     >
       New chat
     </button>
@@ -433,7 +441,7 @@ function Row({
   return (
     <div
       data-row={chat.id}
-      className="group relative shrink-0"
+      className="group relative shrink-0 scroll-my-2"
       onContextMenu={(e) => {
         e.preventDefault();
         setMenu({ x: e.clientX, y: e.clientY });

@@ -538,13 +538,24 @@ export async function openChat(id: string, fromTrail = false) {
 }
 
 // go goes back or forward. Back from Settings, Models or Apps is the chat that
-// was open.
+// was open, and from an incognito chat, which isn't in the trail, the one
+// before it.
 export function go(by: number) {
   if (state.page !== "chat" && by < 0) return show("chat");
-  const at = state.at + by;
+  const at = by < 0 && state.open?.chat.incognito ? state.at : state.at + by;
   if (at < 0 || at >= state.trail.length) return;
   set({ at });
   openChat(state.trail[at], true);
+}
+
+// step opens the chat above or below the one open, in the list. A new chat is
+// under those pinned.
+export function step(by: number) {
+  const chats = listed({ ...state, search: null });
+  const at = chats.findIndex((c) => c.id === state.open?.chat.id);
+  const pins = chats.filter((c) => c.pinned).length;
+  const to = chats[at >= 0 ? at + by : by < 0 ? pins - 1 : pins];
+  if (to) openChat(to.id);
 }
 
 // newChat opens a chat with nothing said in it yet.

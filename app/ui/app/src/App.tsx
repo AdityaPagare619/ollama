@@ -44,6 +44,7 @@ import {
   showKeys,
   sidebarSize,
   squeeze,
+  step,
   stop,
   switchMode,
   togglePanel,
@@ -280,6 +281,10 @@ function useWindowKeys() {
         ",": () => show("settings"),
         "[": () => go(-1),
         "]": () => go(1),
+        "shift+[": () => step(-1),
+        "shift+{": () => step(-1),
+        "shift+]": () => step(1),
+        "shift+}": () => step(1),
         f: () => openFind(),
         g: () => findStep(1),
         "shift+g": () => findStep(-1),
@@ -383,7 +388,9 @@ function Toolbar() {
     if (others.some((c) => c.status === "waiting")) return "bg-orange";
     return others.some((c) => unread(c, s)) ? "bg-blue" : "";
   });
-  const back = useStore((s) => s.at > 0 || s.page !== "chat");
+  const back = useStore(
+    (s) => s.at > (s.open?.chat.incognito ? -1 : 0) || s.page !== "chat",
+  );
   const forward = useStore((s) => s.at < s.trail.length - 1);
   return (
     <div data-toolbar>

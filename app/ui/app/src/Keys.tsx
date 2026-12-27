@@ -13,6 +13,7 @@ const keys: [string, [string, string, "agent"?][]][] = [
       ["Search", "⌘K"],
       ["Pin", "⇧⌘P"],
       ["Archive", "⇧⌘A"],
+      ["Previous and next chat", "⇧⌘[ ⇧⌘]"],
       ["Back and forward", "⌘[ ⌘]"],
     ],
   ],
