@@ -128,8 +128,8 @@ export function Onboarding() {
             <p className="text-[15px] leading-normal text-text2">
               {picked &&
                 (download
-                  ? `Your first message downloads ${modelName(picked.name)}, a ${download} model picked for this ${computer}.`
-                  : `${modelName(picked.name)} is picked for this ${computer}.`)}
+                  ? `${modelName(picked.name)} will download with your first message (${download}).`
+                  : `${modelName(picked.name)} is ready to use.`)}
             </p>
             <Buttons>
               <Pill onClick={back}>Back</Pill>

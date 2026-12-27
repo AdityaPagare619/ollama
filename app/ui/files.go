@@ -6,7 +6,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"cmp"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -156,9 +155,9 @@ func (s *Server) picture(id, block string, n int, path string) (string, error) {
 // shows and what the model gets: the images it sees, the text of PDFs, Word
 // documents and text files, and in agent mode, where the files are, to work on
 // them.
-func (s *Server) attach(ctx context.Context, model string, agentMode bool, uploads []upload) (message, error) {
+func (s *Server) attach(agentMode bool, uploads []upload) (message, error) {
 	if len(uploads) > maxFiles {
-		return message{}, fmt.Errorf("a message can have up to %d files", maxFiles)
+		return message{}, fmt.Errorf("you can add up to %d files", maxFiles)
 	}
 	var m message
 	for _, u := range uploads {
@@ -171,13 +170,13 @@ func (s *Server) attach(ctx context.Context, model string, agentMode bool, uploa
 				return message{}, fmt.Errorf("%s couldn't be read", cmp.Or(u.Name, "The file"))
 			}
 			if len(b) > maxData {
-				return message{}, fmt.Errorf("%s is too big: files can be up to %d MB", cmp.Or(u.Name, "The file"), maxData>>20)
+				return message{}, fmt.Errorf("%s is too big. Files can be up to %d MB", cmp.Or(u.Name, "The file"), maxData>>20)
 			}
 			data, f.data = b, b
 		case u.Path != "":
 			info, err := os.Stat(u.Path)
 			if err != nil || !info.Mode().IsRegular() {
-				return message{}, fmt.Errorf("%s isn't there anymore", filepath.Base(u.Path))
+				return message{}, fmt.Errorf("couldn't find %s", filepath.Base(u.Path))
 			}
 			f.Name = filepath.Base(u.Path)
 			data, _ = readFile(u.Path)
@@ -190,14 +189,14 @@ func (s *Server) attach(ctx context.Context, model string, agentMode bool, uploa
 		// Other files are only where they are, for agent mode to work on.
 		if !m.add(f, data) {
 			if u.Path == "" {
-				return message{}, fmt.Errorf("%s isn't a file Ollama can read. Add it with + instead", f.Name)
+				return message{}, fmt.Errorf("use + to add %s", f.Name)
 			}
 			if !agentMode {
 				return message{}, fmt.Errorf("%s isn't a photo, PDF, Word or text file", f.Name)
 			}
 		}
 	}
-	return m, s.canSee(ctx, model, m)
+	return m, nil
 }
 
 // add adds a file to a message, with what's in it. It reports false if the
@@ -227,12 +226,6 @@ func (m *message) add(f Attached, data []byte) bool {
 	return ok
 }
 
-// again is a message with the files one came with before.
-func (s *Server) again(ctx context.Context, model string, files []Attached) (message, error) {
-	m := withFiles(files)
-	return m, s.canSee(ctx, model, m)
-}
-
 // withFiles is a message with files another came with, as they were then.
 func withFiles(files []Attached) message {
 	var m message
@@ -240,14 +233,6 @@ func withFiles(files []Attached) message {
 		m.add(f, f.sent())
 	}
 	return m
-}
-
-// canSee says if a message has images its model can't see.
-func (s *Server) canSee(ctx context.Context, model string, m message) error {
-	if len(m.images) > 0 && !s.sees(ctx, model) {
-		return fmt.Errorf("%s can't see images. Choose a model that can", modelName(model))
-	}
-	return nil
 }
 
 // readFile reads a file a message came with, unless it's too big to send.
@@ -437,13 +422,6 @@ func pdfText(data []byte) (text string) {
 // it.
 func inline(name, text string) string {
 	return fmt.Sprintf("\n--- File: %s ---\n%s\n--- End of %s ---", name, text, name)
-}
-
-// sees says whether a model can see images. When Ollama can't say, the
-// model gets them.
-func (s *Server) sees(ctx context.Context, name string) bool {
-	show, err := s.Client.Show(ctx, &api.ShowRequest{Model: name})
-	return err != nil || slices.Contains(show.Capabilities, "vision")
 }
 
 // readImage reads a file that's an image Ollama can show a model.

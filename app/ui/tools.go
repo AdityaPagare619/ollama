@@ -28,7 +28,7 @@ type eachFetch struct {
 func (*eachFetch) ApprovalScopeIn(map[string]any, string) string { return "" }
 
 func (f *eachFetch) Execute(ctx context.Context, tc agent.ToolContext, args map[string]any) (agent.ToolResult, error) {
-	return f.reached(f.WebFetch.Execute(ctx, tc, args))
+	return f.reach(func() (agent.ToolResult, error) { return f.WebFetch.Execute(ctx, tc, args) })
 }
 
 // seenFetch is for chats that aren't in agent mode. It doesn't ask, and opens
@@ -45,7 +45,7 @@ func (f *seenFetch) Execute(ctx context.Context, tc agent.ToolContext, args map[
 	if address, _ := args["url"].(string); !f.cs.seen(f.v, address) {
 		return agent.ToolResult{}, errors.New("only addresses the user gave or a web search found can be opened. Search for it first")
 	}
-	return f.reached(f.WebFetch.Execute(ctx, tc, args))
+	return f.reach(func() (agent.ToolResult, error) { return f.WebFetch.Execute(ctx, tc, args) })
 }
 
 // seen says a web address is in what the person said or what came from the web.
@@ -74,16 +74,20 @@ type search struct {
 func (*search) RequiresApproval(map[string]any, string) bool { return false }
 
 func (s *search) Execute(ctx context.Context, tc agent.ToolContext, args map[string]any) (agent.ToolResult, error) {
-	return s.reached(s.WebSearch.Execute(ctx, tc, args))
+	return s.reach(func() (agent.ToolResult, error) { return s.WebSearch.Execute(ctx, tc, args) })
 }
 
 // webDown is all the model hears when the person's account can't use the web, as
 // a card says the rest (webProblem).
 const webDown = "the web isn't available right now. Don't try it again in this reply. Answer from what you know, and if that may be out of date, say so in a few words"
 
-// reached ends a call to the web. Why the person's account was turned down is
-// kept for the call's block.
-func (k keeper) reached(r agent.ToolResult, err error) (agent.ToolResult, error) {
+// reach calls the web, for someone who's signed in. Why the person's account was
+// turned down is kept for the call's block.
+func (k keeper) reach(call func() (agent.ToolResult, error)) (agent.ToolResult, error) {
+	r, err := agent.ToolResult{}, errors.New("unauthorized")
+	if !k.cs.signedOut() {
+		r, err = call()
+	}
 	if err == nil || webProblem(err.Error()) == nil {
 		return r, err
 	}
@@ -111,10 +115,8 @@ func webProblem(text string) *Problem {
 	if p == nil || !slices.Contains([]string{"signin", "plan", "billing", "limit", "team"}, p.Kind) {
 		return nil
 	}
-	n := p.Notice("Web search")
-	if p.Kind == "team" {
-		n.Title = "Your team doesn't allow web search"
-	}
+	n := p.Notice("web search")
+	n.Title = capital(n.Title)
 	return &Problem{Kind: p.Kind, Notice: n}
 }
 

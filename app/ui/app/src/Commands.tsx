@@ -187,7 +187,7 @@ export function Commands({
       if (run) {
         onText("", 0);
         run();
-      } else toast(`${text} isn't a command. Type / to see them.`);
+      } else toast(`No command called ${text}`);
       return true;
     },
   }));
@@ -281,13 +281,13 @@ function useCommands(): Choice[] {
       })),
       other: (name) =>
         void lookUp(name).then(
-          ([m]) => (m ? pickModel(m) : toast(`There's no model ${name}`)),
+          ([m]) => (m ? pickModel(m) : toast(`No model called ${name}`)),
           toast,
         ),
     },
     ...only(levels.length, {
       name: "think",
-      note: "Set how hard it thinks",
+      note: "Set the thinking effort",
       gives: levels.map((effort) => ({
         name: effort,
         checked: effort === level,

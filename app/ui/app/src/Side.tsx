@@ -415,7 +415,7 @@ function Files({ chat }: { chat: Summary }) {
   }, [chat, reply, looks]);
 
   if (!changes) return null;
-  const { files, undone, repo } = changes;
+  const { files, undone } = changes;
   if (!files.length) {
     return (
       <div className="flex flex-1 animate-fade flex-col items-center justify-center px-8 pb-24 text-center">
@@ -424,9 +424,7 @@ function Files({ chat }: { chat: Summary }) {
         </span>
         <div className="mt-2.5 text-[16px] font-semibold">No changes</div>
         <div className="mt-1 text-[13px] text-muted">
-          {repo
-            ? "Files that change in this folder show here."
-            : "Files that change in this chat show here."}
+          Changed files appear here.
         </div>
       </div>
     );

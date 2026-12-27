@@ -60,7 +60,7 @@ func newWorktree(ctx context.Context, folder, title string) (string, error) {
 		return "", errors.New("this folder isn't in a Git repository")
 	}
 	if _, err := git(ctx, repo, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
-		return "", errors.New("a worktree is a copy of the last commit, and this repository has none yet")
+		return "", errors.New("this repository has no commits yet")
 	}
 	if err := os.MkdirAll(worktrees(), 0o755); err != nil {
 		return "", err

@@ -27,8 +27,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/app/catalog"
@@ -129,15 +127,15 @@ func New(ctx context.Context, client *api.Client, st *store.Store, host Host) (*
 		}
 		s.first, _, _ = strings.Cut(s.name, " ")
 	}
-	// Chats search the web while cloud is on and the person's signed in:
-	// it goes through ollama.com.
+	// Chats search the web while cloud is on: it goes through ollama.com.
 	web := func() bool {
 		disabled, _, err := st.CloudStatus()
-		return err == nil && !disabled && !s.signedOut.Load()
+		return err == nil && !disabled
 	}
 	s.chats = newChats(s.Events, s.history.changed, client, s.name, web)
 	s.chats.ended = s.nameChat
 	s.chats.fetch = s.fetch
+	s.chats.signedOut = s.signedOut.Load
 	if host.Notify != nil {
 		s.chats.tell = host.Notify
 	}
@@ -473,7 +471,7 @@ func (s *Server) reveal(id, path string) error {
 	}
 	path = filepath.Join(c.Folder, filepath.FromSlash(path))
 	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("%s isn't there anymore", filepath.Base(path))
+		return fmt.Errorf("couldn't find %s", filepath.Base(path))
 	}
 	return s.Host.Reveal(path)
 }
@@ -589,7 +587,7 @@ func (s *Server) send(ctx context.Context, id, text string, files []upload, mode
 	if _, err := s.open(id); err != nil {
 		return err
 	}
-	m, err := s.attach(ctx, p.Model, p.Agent, files)
+	m, err := s.attach(p.Agent, files)
 	if err != nil {
 		return err
 	}
@@ -617,10 +615,7 @@ func (s *Server) edit(ctx context.Context, id, block, text string, restore, agai
 	if err != nil {
 		return PutBack{}, err
 	}
-	m, err := s.again(ctx, p.Model, files)
-	if err != nil {
-		return PutBack{}, err
-	}
+	m := withFiles(files)
 	m.text = text
 	if p.Agent {
 		m.skill = skillIn(s.folderOf(id), text)
@@ -801,8 +796,7 @@ func (s *Server) download(ctx context.Context, name string, p *pull) {
 
 // sentence is a reason as a sentence of its own.
 func sentence(s string) string {
-	r, n := utf8.DecodeRuneInString(s)
-	return strings.TrimSuffix(string(unicode.ToUpper(r))+s[n:], ".") + "."
+	return strings.TrimSuffix(capital(s), ".") + "."
 }
 
 // pullError is why a download stopped, in plain words if it's something the
@@ -812,10 +806,13 @@ func pullError(text string) string {
 		return "check your internet connection"
 	}
 	if strings.Contains(text, "no space left") || strings.Contains(text, "not enough space") {
-		return "there isn't enough room on the disk"
+		return "there isn't enough disk space"
 	}
 	if strings.Contains(text, "file does not exist") {
-		return "there's no model by that name on ollama.com"
+		return "there's no model by that name"
+	}
+	if strings.Contains(text, "newer version of Ollama") {
+		return "it needs a newer version of Ollama"
 	}
 	return text
 }

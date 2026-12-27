@@ -170,12 +170,8 @@ func TestFiles(t *testing.T) {
 		{Name: "Pasted image", Data: base64.StdEncoding.EncodeToString(pic.Bytes())},
 		{Name: "brief.pdf", Data: base64.StdEncoding.EncodeToString(makePDF("Ship on Friday"))},
 	}
-	args, _ := json.Marshal(map[string]any{"id": chat.ID, "files": files})
-	if _, err := s.Handle(context.Background(), "chat.send", args); err == nil || !strings.Contains(err.Error(), "can't see images") {
-		t.Errorf("sending images to a model that can't see them: %v", err)
-	}
-	args, _ = json.Marshal(map[string]any{"id": chat.ID, "files": []upload{{Name: "data.zip", Data: base64.StdEncoding.EncodeToString([]byte{'P', 'K', 3, 4})}}})
-	if _, err := s.Handle(context.Background(), "chat.send", args); err == nil || !strings.Contains(err.Error(), "can't read") && !strings.Contains(err.Error(), "isn't a file") {
+	args, _ := json.Marshal(map[string]any{"id": chat.ID, "files": []upload{{Name: "data.zip", Data: base64.StdEncoding.EncodeToString([]byte{'P', 'K', 3, 4})}}})
+	if _, err := s.Handle(context.Background(), "chat.send", args); err == nil || err.Error() != "use + to add data.zip" {
 		t.Errorf("sending a zip as data: %v", err)
 	}
 

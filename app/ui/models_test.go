@@ -294,10 +294,61 @@ func TestDownload(t *testing.T) {
 	finish <- `{"error":"pull model manifest: file does not exist"}`
 	send("five", "big")
 	b := waitFor(t, s, c.ID, func(b Block) bool { return b.Kind == "error" })
-	if b.Problem == nil || b.Text != "Couldn't download Big. There's no model by that name on ollama.com." {
+	if b.Problem == nil || b.Text != "Couldn't download Big. There's no model by that name." {
 		t.Errorf("it says %q, %+v", b.Text, b.Problem)
 	}
 }
+
+// TestProblems checks what can't be answered says so at once, with nothing sent
+// for someone who isn't signed in.
+func TestProblems(t *testing.T) {
+	var asked atomic.Int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/show":
+			fmt.Fprint(w, `{"capabilities":["completion"]}`)
+		case "/api/chat":
+			var req api.ChatRequest
+			json.NewDecoder(r.Body).Decode(&req)
+			if len(req.Messages) == 0 {
+				fmt.Fprintln(w, `{"done":true}`)
+				return
+			}
+			asked.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"error":"Add usage credits or subscribe and save up to 66%"}`)
+		}
+	}))
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	s := newServer(t, filepath.Join(t.TempDir(), "db.sqlite"))
+	defer s.Close()
+	for _, tt := range []struct {
+		model, file, want string
+		out               bool
+		asked             int32
+	}{
+		{"glm-5.4:cloud", "", "Sign in to use GLM 5.4. An account is free. Cloud models require a plan or usage credits.", true, 0},
+		{"glm-5.4:cloud", "", "GLM 5.4 requires a plan or usage credits.", false, 1},
+		{"fake", tiny, "Fake can't see images. Choose a model that can.", true, 0},
+	} {
+		s.signedOut.Store(tt.out)
+		asked.Store(0)
+		c := handle[Summary](t, s, "chat.new", nil)
+		args := map[string]any{"id": c.ID, "text": "hi", "model": tt.model}
+		if tt.file != "" {
+			args["files"] = []upload{{Name: "a.gif", Data: tt.file}}
+		}
+		handle[any](t, s, "chat.send", args)
+		b := waitFor(t, s, c.ID, func(b Block) bool { return b.Kind == "error" })
+		if b.Text != tt.want || asked.Load() != tt.asked {
+			t.Errorf("%s says %q after asking %d times, want %q after %d", tt.model, b.Text, asked.Load(), tt.want, tt.asked)
+		}
+	}
+}
+
+// tiny is an image of one pixel.
+const tiny = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
 
 // With cloud off, the first model someone gets is one here, though one in the
 // cloud would suit the computer better.

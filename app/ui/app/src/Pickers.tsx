@@ -495,7 +495,7 @@ const modes = [
     id: "auto",
     label: "Auto",
     icon: "forward",
-    note: "Runs what a reviewer says is safe",
+    note: "Approves safe actions for you",
   },
 ] as const;
 
@@ -564,7 +564,7 @@ export function ModeMenu() {
                       m.label
                     )
                   }
-                  note={off ? "Needs a context window of 128k" : m.note}
+                  note={off ? "Needs a 128k context window" : m.note}
                   checked={runs === m.id}
                   hotkey={off ? undefined : String(i + 1)}
                   onClick={off ? undefined : () => choose(m.id)}
@@ -697,7 +697,7 @@ function FolderMenu({
             <Rule />
             <Row
               label="Work in a new worktree"
-              note="The last commit, on a branch of its own"
+              note="A separate copy on its own branch"
               checked={chat.worktree}
               onClick={() => setWorktree(chat.id, !chat.worktree)}
             />
@@ -844,7 +844,7 @@ function Fill({ usage: u }: { usage: Usage }) {
       <p className="m-0 mt-2 text-[12px] leading-4 text-muted">
         {window
           ? `Earlier messages are summarized at ${tokens(limit, k)}.`
-          : "How much fits shows once the model loads."}
+          : "Available once the model loads."}
       </p>
     </>
   );

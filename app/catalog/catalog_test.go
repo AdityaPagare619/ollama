@@ -128,7 +128,7 @@ func TestProblemOf(t *testing.T) {
 
 func TestNotice(t *testing.T) {
 	n := Problem{Kind: "limit", Reason: "weekly", Upgrade: true}.Notice("glm-5.3-flash")
-	if n.Title != "You've reached your weekly cloud limit" || n.URL != UpgradeURL {
+	if n.Title != "You've reached your weekly limit" || n.URL != UpgradeURL {
 		t.Errorf("notice = %+v", n)
 	}
 	if n := (Problem{Kind: "plan", Upgrade: true}).Notice("kimi-k3.1-pro"); n.Title != "kimi-k3.1-pro requires a plan or usage credits" || n.URL != PlansURL {

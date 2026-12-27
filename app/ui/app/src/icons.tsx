@@ -73,6 +73,8 @@ const drawings: Record<string, string> = {
     '<path d="M12 3l7.4 2.7v5.5c0 4.5-3 8.4-7.4 9.8-4.4-1.4-7.4-5.3-7.4-9.8V5.7z"/><path d="M8.8 12l2.3 2.3 4.2-4.4"/>',
   "lock.shield.fill":
     '<path d="M12 3.2l7 2.8v5.2c0 4.4-2.9 8.3-7 9.6-4.1-1.3-7-5.2-7-9.6V6z" fill="currentColor"/><rect x="9.5" y="11" width="5" height="4" rx=".8" fill="var(--color-page)" stroke="none"/><path d="M10.6 11V9.8a1.4 1.4 0 0 1 2.8 0V11" stroke="var(--color-page)"/>',
+  photo:
+    '<path d="m2.25 15.75 5.159-5.159a2.25 2.25 0 0 1 3.182 0l5.159 5.159m-1.5-1.5 1.409-1.409a2.25 2.25 0 0 1 3.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H3.75A1.5 1.5 0 0 0 2.25 6v12a1.5 1.5 0 0 0 1.5 1.5Zm10.5-11.25h.008v.008h-.008V8.25Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z"/>',
   wifi: '<path d="M2.6 9.2a13.6 13.6 0 0 1 18.8 0M5.8 12.7a9 9 0 0 1 12.4 0M9 16.1a4.4 4.4 0 0 1 6 0"/><circle cx="12" cy="19.4" r="1.1" fill="currentColor" stroke="none"/>',
   "arrow.down.circle":
     '<circle cx="12" cy="12" r="9"/><path d="M12 7.6v8.6M8.4 12.7l3.6 3.6 3.6-3.6"/>',

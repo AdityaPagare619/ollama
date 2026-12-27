@@ -62,7 +62,7 @@ export function Greeting({ incognito }: { incognito?: boolean }) {
 export function IncognitoNote() {
   return (
     <p className="absolute inset-x-6 top-full m-0 mt-8 text-center text-[13px]/5 text-muted">
-      This chat isn't saved. It's gone when you leave or quit.
+      This chat won't be saved.
     </p>
   );
 }

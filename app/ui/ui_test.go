@@ -333,7 +333,7 @@ func TestUnfinished(t *testing.T) {
 	if snap.Chat.Edited != "" {
 		t.Error("asked for again, a message counts as edited")
 	}
-	if b := snap.Blocks[len(snap.Blocks)-2]; b.Kind != "notice" || !strings.Contains(b.Text, "ran out of room") {
+	if b := snap.Blocks[len(snap.Blocks)-2]; b.Kind != "notice" || !strings.Contains(b.Text, "was cut off") {
 		t.Errorf("a reply that ran out of room ends with %+v", snap.Blocks)
 	}
 }
@@ -915,8 +915,8 @@ func TestSearch(t *testing.T) {
 func TestPullError(t *testing.T) {
 	for text, want := range map[string]string{
 		"max retries exceeded: dial tcp: lookup registry.ollama.ai: no such host":             "check your internet connection",
-		"max retries exceeded: write /models/blobs/sha256-1-partial: no space left on device": "there isn't enough room on the disk",
-		"write C:\\models\\blobs\\1: There is not enough space on the disk.":                  "there isn't enough room on the disk",
+		"max retries exceeded: write /models/blobs/sha256-1-partial: no space left on device": "there isn't enough disk space",
+		"write C:\\models\\blobs\\1: There is not enough space on the disk.":                  "there isn't enough disk space",
 		"digest mismatch, file must be downloaded again":                                      "digest mismatch, file must be downloaded again",
 	} {
 		if got := pullError(text); got != want {

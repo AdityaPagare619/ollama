@@ -219,6 +219,11 @@ export function Thread({ chat, blocks }: { chat: Summary; blocks: Block[] }) {
                     hot={hot === b.id}
                     retry={b === blocks[failed] ? retry : undefined}
                     cut={b === cut}
+                    mute={
+                      b.kind === "end" &&
+                      blocks.slice(0, at).findLast((o) => o.kind !== "thinking")
+                        ?.kind === "user"
+                    }
                   />
                 )}
               </Guard>
@@ -470,7 +475,7 @@ function EditBox({ chat, block: b }: { chat: string; block: Block }) {
         <div className="absolute top-0 right-0 flex h-7 items-center pt-1 text-[12px] whitespace-nowrap text-muted">
           {since > 0 && (
             <label
-              title="Changes made by commands stay as they are"
+              title="Files changed by commands won't be restored"
               className="mr-2 flex items-center gap-2"
             >
               Restore {since} changed {since === 1 ? "file" : "files"}
@@ -593,6 +598,7 @@ const BlockView = memo(function BlockView({
   hot,
   retry,
   cut,
+  mute,
 }: {
   // chat is the chat's ID, or all of it for what can be undone in it.
   chat: string | Summary;
@@ -606,8 +612,10 @@ const BlockView = memo(function BlockView({
   hot?: boolean;
   // retry is the message to answer again, if it can be.
   retry?: string;
-  // cut says the reply was cut off here, and can go on.
+  // cut says the reply was cut off here, and can go on, and mute that it was
+  // stopped with nothing said.
   cut?: boolean;
+  mute?: boolean;
 }) {
   // What a reply changed shows in agent mode, which can show and undo it.
   const changes = useStore(agentMode) ? b.changes : undefined;
@@ -619,17 +627,21 @@ const BlockView = memo(function BlockView({
         </div>
       ) : null;
     case "error":
-      return b.problem ? (
+      if (!b.problem) return <Failed text={b.text ?? ""} retry={retry} />;
+      // Once the chat has moved on, a line is enough.
+      return retry ? (
         <ProblemCard problem={b.problem} retry={retry} />
       ) : (
-        <Failed text={b.text ?? ""} retry={retry} />
+        <div className="text-[15px] leading-6 text-muted">
+          {b.problem.title}
+        </div>
       );
     case "notice":
       return <Notice block={b} />;
     case "cut":
       return (
         <div className="text-[15px] leading-6 text-muted">
-          <div>Ollama quit before this was finished.</div>
+          <div>Ollama quit before finishing.</div>
           {cut && typeof chat === "string" && (
             <Pill onClick={() => goOn(chat)} className="mt-2.5">
               Continue
@@ -644,7 +656,10 @@ const BlockView = memo(function BlockView({
       // was, take no room: they show in the gap under it, the time as long
       // ago as a person would say.
       return (
-        <div className={changes ? "" : "-mt-4"}>
+        <div className={changes || mute ? "" : "-mt-4"}>
+          {mute && (
+            <div className="text-[15px] leading-6 text-muted">Stopped</div>
+          )}
           {changes && typeof chat !== "string" && (
             <ChangedLine chat={chat} block={b} />
           )}
@@ -1215,12 +1230,30 @@ function Undrawn({ chat, block: b }: { chat: string; block: Block }) {
 // pictures are the icons of problems that aren't with Ollama's cloud.
 const pictures: Record<string, string> = {
   missing: "arrow.down.circle",
+  images: "photo",
   server: "exclamationmark.triangle",
   offline: "wifi",
   memory: "exclamationmark.triangle",
   stopped: "exclamationmark.triangle",
   review: "lock.shield",
 };
+
+// Retention says Ollama Cloud keeps none of what it's sent, which Ollama
+// calls zero data retention. The pointer on it says more at once.
+function Retention() {
+  return (
+    <span className="group relative inline-flex shrink-0 items-center gap-1.5 rounded-full bg-green-bg px-2.5 py-[3px] text-[12.5px] font-medium text-green">
+      <Icon name="lock.shield.fill" size={11.5} weight="semibold" />
+      Zero data retention
+      <span
+        role="tooltip"
+        className="float pointer-events-none absolute top-[calc(100%+8px)] left-0 z-10 w-[260px] rounded-[12px] p-3 text-[13px] leading-[1.45] font-normal text-ink opacity-0 transition-opacity group-hover:opacity-100"
+      >
+        Your messages and files are never stored or trained on.
+      </span>
+    </span>
+  );
+}
 
 // ProblemCard is why a reply failed, or couldn't use the web, when it's
 // something the person can fix, such as needing a plan. On the latest one,
@@ -1239,6 +1272,13 @@ function ProblemCard({
   const signedIn = useStore((s) => s.account?.signedIn);
   const model = useStore((s) => s.app?.prefs.model ?? "");
   const [went, setWent] = useState(false);
+  // Back from signing in, the message goes.
+  const signing = useRef(false);
+  useEffect(() => {
+    if (!signing.current || !signedIn) return;
+    signing.current = false;
+    if (retry && !other && !web) again(retry);
+  }, [signedIn]);
   const { kind, title, detail, link, url } = problem;
   const other = problem.model && problem.model !== model;
   const fixed = (kind === "signin" && signedIn) || (!web && !isCloud(model));
@@ -1249,7 +1289,13 @@ function ProblemCard({
   if (retry && kind !== "review") {
     if (!fixed) {
       if (kind === "signin")
-        buttons.push({ label: link || "Sign in", onClick: () => signIn() });
+        buttons.push({
+          label: link || "Sign in",
+          onClick: () => {
+            signing.current = true;
+            signIn();
+          },
+        });
       else if (url && link)
         buttons.push({
           label: link,
@@ -1259,7 +1305,9 @@ function ProblemCard({
           },
         });
     }
-    if (fixed || went || !buttons.length)
+    // The same model still can't see.
+    const blind = kind === "images" && !other;
+    if (!blind && (fixed || went || !buttons.length))
       buttons.unshift({
         label: other ? `Try again with ${modelName(model)}` : "Try again",
         onClick: () => again(retry),
@@ -1272,7 +1320,10 @@ function ProblemCard({
       className={`${askCard} flex origin-bottom-left animate-arrive items-center gap-5 overflow-hidden p-5`}
     >
       <div className="min-w-0 flex-1">
-        <div className="text-[16px] leading-[22px] font-semibold">{title}</div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[16px] leading-[22px] font-semibold">
+          {title}
+          {kind === "signin" && !web && <Retention />}
+        </div>
         {detail && (
           <div className="mt-1 text-[14px] leading-[1.5] text-muted">
             {detail}

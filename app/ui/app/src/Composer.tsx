@@ -413,12 +413,12 @@ async function dropped(list: File[]): Promise<Outgoing[]> {
   const can = await Promise.all(small.map(readable));
   const files = small.filter((_, i) => can[i]);
   const not = small.find((_, i) => !can[i]);
-  if (small.length < list.length) toast("Files can be up to 20 MB.");
+  if (small.length < list.length) toast("Files can be up to 20 MB");
   else if (not)
     toast(
       agentMode(get())
-        ? `Add ${not.name} with + instead.`
-        : `${not.name} isn't a photo, PDF, Word or text file.`,
+        ? `Use + to add ${not.name}`
+        : `${not.name} isn't a photo, PDF, Word or text file`,
     );
   return Promise.all(
     files.map(

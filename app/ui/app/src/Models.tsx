@@ -53,13 +53,13 @@ export function Models() {
     }))
     .filter(({ found }) => found);
   const note = failed
-    ? "Couldn't reach Ollama. Is it running?"
+    ? "Ollama isn't running."
     : !query.trim()
-      ? "Models you download show here."
+      ? "Downloaded models appear here."
       : asks && !answer
         ? "Looking on ollama.com\u2026"
         : answer?.models.length
-          ? "That one runs in the cloud, so there's nothing to download."
+          ? "This is a cloud model, so there's nothing to download."
           : (answer?.failed ?? "Nothing found");
 
   return (

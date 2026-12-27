@@ -209,6 +209,8 @@ type chats struct {
 	up    bool
 
 	client *api.Client
+	// signedOut says the person isn't signed in to ollama.com.
+	signedOut func() bool
 	// fetch downloads a model, and waits for it.
 	fetch func(ctx context.Context, model string) error
 	// person is the person's name, for the model.
@@ -465,7 +467,7 @@ func (cs *chats) mark(id string, pinned, archived bool) error {
 	defer cs.mu.Unlock()
 	v := cs.views[id]
 	if v == nil {
-		return errors.New("that chat isn't there anymore")
+		return errors.New("that chat is gone")
 	}
 	if archived && (v.turn != nil || len(v.jobs) > 0) {
 		return errWorking

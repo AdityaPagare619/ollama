@@ -132,7 +132,7 @@ func TestWorktreeFails(t *testing.T) {
 	}
 	empty := t.TempDir()
 	git(t.Context(), empty, "init", "--quiet")
-	if _, err := newWorktree(t.Context(), empty, "x"); err == nil || !strings.Contains(err.Error(), "none yet") {
+	if _, err := newWorktree(t.Context(), empty, "x"); err == nil || !strings.Contains(err.Error(), "no commits yet") {
 		t.Errorf("with no commits: %v", err)
 	}
 	if left, _ := filepath.Glob(worktrees() + "/*"); len(left) > 0 {

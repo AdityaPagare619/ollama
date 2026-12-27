@@ -5,7 +5,6 @@ import {
   useRef,
   type MouseEvent,
 } from "react";
-import { CloudAsk } from "./Ask";
 import { Thread } from "./Blocks";
 import { Composer } from "./Composer";
 import {
@@ -32,10 +31,6 @@ import { Veils } from "./ui";
 // scrolled to included.
 export function Chat() {
   const open = useStore((s) => s.open);
-  // ask is the last message held back in it, if one is.
-  const ask = useStore((s) =>
-    s.asks.findLast((a) => a.chat === s.open?.chat.id),
-  );
   // Until something's said, the message box is in the middle, under hello,
   // or in an incognito chat, what that means.
   const quiet = useStore(blank);
@@ -135,13 +130,11 @@ export function Chat() {
   const thinking = useStore((s) => s.thinking);
   const was = useRef<{
     chat?: string;
-    ask: typeof ask;
     update: typeof update;
     said?: string;
     thinking: boolean;
   }>({
     chat: open?.chat.id,
-    ask,
     update,
     thinking,
   });
@@ -152,8 +145,8 @@ export function Chat() {
   const said = open?.blocks.findLast((b) => b.kind === "user");
   useLayoutEffect(() => {
     const w = was.current;
-    const now = { chat: open?.chat.id, ask, update, said: said?.id, thinking };
-    const fresh = w.chat !== now.chat || w.ask !== ask;
+    const now = { chat: open?.chat.id, update, said: said?.id, thinking };
+    const fresh = w.chat !== now.chat;
     if (fresh || w.update !== update) follow.current.on = true;
     was.current = now;
     const flipped = w.thinking !== thinking;
@@ -269,7 +262,6 @@ export function Chat() {
                 <Thread chat={open.chat} blocks={blocks} />
               </div>
             )}
-            <CloudAsk />
           </div>
         </div>
       </div>

@@ -69,9 +69,6 @@ export type State = {
   // seen is when each chat last changed while the person was looking at
   // it, so one that finished while they were elsewhere stands out.
   seen: Record<string, string>;
-  // asks are the messages held back in their chats, in the order they were
-  // sent.
-  asks: Held[];
   // draft is a message to put back in a chat's message box.
   draft: { chat: string; text: string; files?: Outgoing[] } | null;
   // editing is the block of the message being changed, if one is.
@@ -87,26 +84,6 @@ export type State = {
   // thinking says the chat shows what a model thought, which the View menu
   // and Settings turn on and off.
   thinking: boolean;
-};
-
-// Message is what's sent in a chat, and the model it's for, which it goes to
-// whatever is picked since.
-type Message = {
-  chat: string;
-  model: string;
-  effort: string;
-  text: string;
-  title?: string;
-  files: Outgoing[];
-};
-
-// Held is a message held back from a model in Ollama Cloud, while its chat
-// asks whether to send it there. waiting says the person went to sign in
-// first, and sending that it's on its way.
-export type Held = Message & {
-  key: number;
-  waiting?: boolean;
-  sending?: boolean;
 };
 
 const sidebarKey = "sidebar";
@@ -142,7 +119,6 @@ let state: State = {
   toast: "",
   undo: null,
   seen: JSON.parse(seenBefore || "{}"),
-  asks: [],
   draft: null,
   editing: null,
   panel: null,
@@ -199,15 +175,7 @@ function apply(e: Event) {
       if (state.open?.chat.id === e.id) newChat();
       return;
     case "chat.block": {
-      // A held message, sent, takes its own place as it lands.
-      const ask = state.asks.find(
-        (a) => a.sending && a.chat === e.id && a.text === (e.block.text ?? ""),
-      );
-      if (ask && e.block.kind === "user") {
-        landed.add(`${e.id}:${e.block.id}`);
-        set({ asks: state.asks.filter((a) => a !== ask) });
-      }
-      // So does one that was changed.
+      // One that was changed takes its own place as it lands.
       if (e.block.kind === "user" && state.editing) {
         landed.add(`${e.id}:${e.block.id}`);
       }
@@ -312,8 +280,8 @@ function changed(chat: Summary) {
   }
 }
 
-// landed are messages that were held in a chat and then sent, by their chat
-// and block: they're already on screen, so they don't arrive again.
+// landed are messages that were changed, by their chat and block: they're
+// already on screen, so they don't arrive again.
 export const landed = new Set<string>();
 
 // edit changes the blocks of the open chat.
@@ -341,7 +309,9 @@ export function showThinking(on: boolean) {
 // toast shows a short message, such as what went wrong, for a moment.
 let toastTimer = 0;
 export function toast(message: unknown, undo: State["undo"] = null) {
-  const text = message instanceof Error ? message.message : String(message);
+  const said = message instanceof Error ? message.message : String(message);
+  // Go's errors start small. A file's name stays as it is.
+  const text = said.replace(/^[a-z](?=[a-z]*[ '])/, (c) => c.toUpperCase());
   set({ toast: text, undo });
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(
@@ -486,8 +456,6 @@ export async function refreshAccount() {
     // The account stays as it was last seen.
     set({ asked: true });
   }
-  // Back from signing in, the messages held for it go.
-  if (state.account?.signedIn) release(state.asks.filter((a) => a.waiting));
 }
 
 // Coming back to the window, what changed in the open chat's folder is
@@ -583,10 +551,7 @@ export function go(by: number) {
 export async function newChat() {
   try {
     const chat = await call<Summary>("chat.new");
-    // A chat whose messages are held is still empty, so it's the new one:
-    // they go back in the box.
-    dropAsks(state.asks.filter((a) => a.chat === chat.id && !a.sending));
-    // Nor does it still say a model was updated.
+    // It doesn't still say a model was updated.
     const { [chat.id]: was, ...updates } = state.updates;
     if (was && state.pulls[was.model]?.done) set({ updates });
     await openChat(chat.id);
@@ -617,37 +582,20 @@ export function leaveIncognito() {
 // missing says a model runs here, and isn't downloaded yet.
 export const missing = (m: Model) => !m.cloud && !m.installed;
 
-// send sends a message in the chat open, and says whether it went. Signed
-// out, a message for a model in Ollama Cloud waits in the chat for the
-// person to sign in.
+// send sends a message in the chat open, to the model picked as it goes, and
+// says whether it went. Files go by their path, or their data: their small
+// copies are the page's.
 export async function send(
   text: string,
   title?: string,
   files: Outgoing[] = [],
 ): Promise<boolean> {
-  const chat = state.open?.chat.id;
-  if (!chat || (!text.trim() && !files.length)) return false;
-  const { model = "", effort = "" } = state.app?.prefs ?? {};
-  const message = { chat, model, effort, text, title, files };
-  if (/(:cloud|-cloud)$/.test(model) && signedOut(state)) {
-    const waiting = state.asks.some((a) => a.chat === chat && a.waiting);
-    holdBack({ ...message, waiting });
-    return true;
-  }
-  return post(message);
-}
-
-let holds = 0;
-function holdBack(message: Omit<Held, "key">) {
-  set({ asks: [...state.asks, { ...message, key: ++holds }] });
-}
-
-// post sends a message. Files go by their path, or their data: their small
-// copies are the page's.
-async function post({ chat, model, effort, text, title, files }: Message) {
+  const id = state.open?.chat.id;
+  if (!id || (!text.trim() && !files.length)) return false;
+  const { model, effort } = state.app?.prefs ?? {};
   try {
     await call("chat.send", {
-      id: chat,
+      id,
       model,
       effort,
       text,
@@ -786,8 +734,8 @@ function leftAlone({ skipped = [] }: PutBack) {
   const name = skipped[0].split("/").pop();
   toast(
     skipped.length === 1
-      ? `${name} changed since, so it was left as it is`
-      : `${skipped.length} files changed since, so they were left as they are`,
+      ? `${name} has changed since, so it wasn't restored`
+      : `${skipped.length} files have changed since, so they weren't restored`,
   );
 }
 
@@ -1027,44 +975,6 @@ export const gigabytes = (n = 0) => {
   return `${(n / 1e9).toFixed(n < 1e10 ? 1 : 0)} GB`;
 };
 
-// sendAsks sends messages held back to Ollama Cloud, once the person's signed
-// in.
-export function sendAsks(asks: Held[]) {
-  if (!signedOut(state)) return void release(asks);
-  change(asks, { waiting: true });
-  signIn();
-}
-
-// change changes messages held back, and returns them as they are then. One
-// that's gone meanwhile stays gone.
-function change(asks: Held[], to: Partial<Held>): Held[] {
-  const now = new Map(asks.map((a) => [a, { ...a, ...to }]));
-  set({ asks: state.asks.map((a) => now.get(a) ?? a) });
-  return [...now.values()].filter((a) => state.asks.includes(a));
-}
-
-// release sends messages held back, one after the other. They stay in their
-// places as they go.
-async function release(asks: Held[]) {
-  asks = asks.filter((a) => !a.sending);
-  if (!asks.length) return;
-  asks = change(asks, { waiting: false, sending: true });
-  for (const ask of asks) {
-    if (!state.asks.includes(ask)) continue;
-    if (await post(ask)) set({ asks: state.asks.filter((a) => a !== ask) });
-    else dropAsks(asks.filter((a) => a.chat === ask.chat));
-  }
-}
-
-// dropAsks keeps messages held back in a chat from going, and puts them back in
-// its message box.
-export function dropAsks(asks: Held[]) {
-  asks = asks.filter((a) => state.asks.includes(a));
-  if (!asks.length) return;
-  set({ asks: state.asks.filter((a) => !asks.includes(a)) });
-  putBack(asks[0].chat, asks);
-}
-
 export function takeDraft() {
   set({ draft: null });
 }
@@ -1081,10 +991,9 @@ export function show(page: Page) {
 }
 
 // blank says the chat open has nothing said in it yet.
-export function blank({ open, asks, updates }: State = state): boolean {
+export function blank({ open, updates }: State = state): boolean {
   const id = open?.chat.id;
-  if (!id || open!.blocks.length || updates[id]) return false;
-  return !asks.some((a) => a.chat === id);
+  return !!id && !open!.blocks.length && !updates[id];
 }
 
 export function toggleSidebar() {
@@ -1169,7 +1078,7 @@ export function switchMode() {
   const prefs = state.app?.prefs;
   if (!prefs?.agent) return;
   if (!autoWorks(state))
-    return toast("With a model here, Auto needs a context window of 128k");
+    return toast("Auto needs a 128k context window with this model");
   setPrefs({ mode: prefs.mode === "auto" ? "ask" : "auto" });
 }
 

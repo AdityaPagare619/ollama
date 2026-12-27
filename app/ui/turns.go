@@ -85,8 +85,9 @@ type turn struct {
 	skill string
 	// tools are those the model has.
 	tools *agent.Registry
-	// downloading says it waits for its model to download.
-	downloading bool
+	// downloading says it waits for its model to download, and sees that its
+	// model sees images.
+	downloading, sees bool
 }
 
 func (t *turn) has(tool string) bool {
@@ -171,6 +172,9 @@ type past struct {
 	undone []*change
 }
 
+// errUnseen is a message with images for a model that can't see them.
+var errUnseen = errors.New("the model can't see images")
+
 var errNothingWaiting = errors.New("nothing is waiting for approval")
 
 // create starts a chat with no messages yet.
@@ -250,7 +254,7 @@ func (v *view) folderGone() error {
 		return os.MkdirAll(folder, 0o755)
 	}
 	if !isFolder(folder) {
-		return fmt.Errorf("%s isn't there anymore. Choose another folder", folder)
+		return fmt.Errorf("couldn't find %s. Choose another folder", folder)
 	}
 	return nil
 }
@@ -366,7 +370,7 @@ func (cs *chats) take(v *view, t *turn, messages []api.Message) []api.Message {
 		}
 		v.heard = nil
 		fits := func(q queued) bool {
-			return q.m.skill == "" && q.p.Model == v.info.Model && q.p.Effort == v.info.Effort && q.p.Agent == t.p.Agent && q.p.WebSearch == t.p.WebSearch
+			return q.m.skill == "" && (t.sees || len(q.m.images) == 0) && q.p.Model == v.info.Model && q.p.Effort == v.info.Effort && q.p.Agent == t.p.Agent && q.p.WebSearch == t.p.WebSearch
 		}
 		asked := false
 		for len(v.queue) > 0 && fits(v.queue[0]) {
@@ -468,7 +472,7 @@ func (t *turn) ended(ctx context.Context) error {
 	case <-t.done:
 		return nil
 	case <-ctx.Done():
-		return errors.New("the reply didn't stop")
+		return errors.New("couldn't stop the reply")
 	}
 }
 
@@ -481,7 +485,7 @@ func (cs *chats) sentFiles(id, block string) ([]Attached, error) {
 			return slices.Clone(b.Files), nil
 		}
 	}
-	return nil, errors.New("that message isn't there anymore")
+	return nil, errors.New("that message is gone")
 }
 
 // edit goes back to one of the person's messages, by its block, and has the
@@ -508,7 +512,7 @@ func (cs *chats) edit(ctx context.Context, id, block string, m message, p Prefs,
 	at := slices.IndexFunc(v.said, func(s *said) bool { return s.block == block })
 	from := slices.IndexFunc(v.blocks, func(b Block) bool { return b.ID == block })
 	if at < 0 || from < 0 {
-		return PutBack{}, errors.New("that message isn't there anymore")
+		return PutBack{}, errors.New("that message is gone")
 	}
 	if err := v.folderGone(); err != nil {
 		return PutBack{}, err
@@ -790,8 +794,11 @@ func (cs *chats) run(ctx context.Context, v *view, t *turn, c chat, user api.Mes
 	if err != nil && !t.stopped && !t.failed && !errors.Is(err, context.Canceled) {
 		t.failed = true
 		b := failure(err.Error(), c.Model)
-		if errors.As(err, new(downloadError)) {
+		switch {
+		case errors.As(err, new(downloadError)):
 			b = problem("missing", c.Model, catalog.Notice{Title: "Couldn't download " + modelName(c.Model), Detail: err.Error()})
+		case errors.Is(err, errUnseen):
+			b = problem("images", c.Model, catalog.Notice{Title: modelName(c.Model) + " can't see images", Detail: "Choose a model that can."})
 		}
 		cs.add(v, b)
 	}
@@ -805,7 +812,7 @@ func (cs *chats) run(ctx context.Context, v *view, t *turn, c chat, user api.Mes
 			t.failed = true
 			cs.add(v, unanswered(c.Model, full))
 		} else if full {
-			cs.add(v, Block{Kind: "notice", State: "done", Text: "The reply ran out of room. Ask it to go on."})
+			cs.add(v, Block{Kind: "notice", State: "done", Text: "The reply was cut off. Ask it to continue."})
 		}
 	}
 	v.turn = nil
@@ -848,7 +855,7 @@ func (cs *chats) compact(id string, p Prefs) error {
 	case v.turn != nil:
 		return errWorking
 	case len(v.messages) == 0:
-		return errors.New("there's nothing to summarize yet")
+		return errors.New("nothing to summarize yet")
 	}
 	ctx, t := v.newTurn(p)
 	t.asked = true
@@ -870,7 +877,7 @@ func (cs *chats) compact(id string, p Prefs) error {
 		case err != nil:
 			cs.noticed(v, t, "failed", "Couldn't summarize earlier messages", err.Error())
 		case !result.Compacted:
-			cs.noticed(v, t, "skipped", "There's nothing to summarize yet", "")
+			cs.noticed(v, t, "skipped", "Nothing to summarize yet", "")
 		default:
 			v.messages = result.Messages
 			cs.event(v, t, agent.Event{Payload: &agent.Compacted{Content: result.Summary, CompactionStats: result.CompactionStats}})
@@ -945,7 +952,10 @@ func (cs *chats) agent(ctx context.Context, v *view, t *turn, c chat, user api.M
 		cs.changed(v)
 	}
 	cs.mu.Unlock()
-	t.tools = s.Tools
+	t.tools, t.sees = s.Tools, s.SupportsImages
+	if len(user.Images) > 0 && !t.sees {
+		return nil, errUnseen
+	}
 	s.Interject = func(messages []api.Message) []api.Message { return cs.take(v, t, messages) }
 	s.ApprovalState = &v.approvals
 	s.ApprovalPrompter = reviewed{reviewer: agent.AutoReviewer{Client: cs.client, Model: reviewer}, cs: cs, v: v, t: t}
@@ -965,6 +975,10 @@ func (cs *chats) agent(ctx context.Context, v *view, t *turn, c chat, user api.M
 // agent up for it. One that isn't here downloads first.
 func (cs *chats) session(ctx context.Context, c chat, k keeper) (*agent.Session, agent.RunOptions, string, error) {
 	name := agent.ModelID(c.Model)
+	if catalog.IsCloud(c.Model) && cs.signedOut() {
+		// Nothing's sent until they've signed in.
+		return nil, agent.RunOptions{}, "", errors.New("unauthorized")
+	}
 	if !catalog.IsCloud(c.Model) && !modelref.HasExplicitCloudSource(name) {
 		load := func() error {
 			return cs.client.Chat(ctx, &api.ChatRequest{Model: name}, func(api.ChatResponse) error { return nil })
@@ -1018,7 +1032,7 @@ func (cs *chats) setUp(ctx context.Context, c chat, k keeper) (*agent.Session, a
 	window, allocated := cs.window(ctx, show, name, cloud)
 	reviewer := agent.DefaultReviewer(name, cloud, allocated)
 	online := cs.web != nil && cs.web()
-	if modelref.HasExplicitCloudSource(reviewer) && !online {
+	if modelref.HasExplicitCloudSource(reviewer) && (!online || cs.signedOut()) {
 		reviewer = ""
 	}
 	sees := slices.Contains(show.Capabilities, "vision")
@@ -1081,7 +1095,19 @@ type recalls struct{ agent.ChatClient }
 func (c recalls) Chat(ctx context.Context, req *api.ChatRequest, fn api.ChatResponseFunc) error {
 	told := *req
 	told.Messages = recalled(req.Messages, req.Tools)
-	return c.ChatClient.Chat(ctx, &told, fn)
+	err := c.ChatClient.Chat(ctx, &told, fn)
+	if err != nil && lasting(err.Error()) {
+		// Without its status, the agent doesn't try again.
+		return errors.New(err.Error())
+	}
+	return err
+}
+
+// lasting says trying again doesn't help with an error, such as one for a plan
+// that's needed.
+func lasting(text string) bool {
+	p := catalog.ProblemOf(text)
+	return p != nil && (p.Kind == "plan" || p.Kind == "billing" || p.Kind == "memory" || p.Kind == "limit" && (p.Reason != "" || p.Upgrade))
 }
 
 // recalled is a conversation with only calls to these tools in it. What came of
@@ -1288,14 +1314,14 @@ func (cs *chats) event(v *view, t *turn, e agent.Event) {
 		}
 	case *agent.CompactionStarted:
 		v.writing = ""
-		t.notice = cs.add(v, Block{Kind: "notice", State: "running", Text: "Summarizing earlier messages to make room"}).ID
+		t.notice = cs.add(v, Block{Kind: "notice", State: "running", Text: "Summarizing earlier messages"}).ID
 		v.note = "Summarizing earlier messages"
 		cs.changed(v)
 	case *agent.Compacted:
 		if b := v.block(t.notice); b != nil {
 			b.kept = &p.KeptTurns
 		}
-		cs.noticed(v, t, "done", "Summarized earlier messages to make room", p.Content)
+		cs.noticed(v, t, "done", "Summarized earlier messages", p.Content)
 		v.used = p.AfterTokens
 		cs.changed(v)
 	case *agent.CompactionSkipped:
@@ -1383,7 +1409,7 @@ func silent(blocks []Block) bool {
 func unanswered(model string, full bool) Block {
 	n := catalog.Notice{Title: modelName(model) + " didn't answer"}
 	if full {
-		n.Detail = "It ran out of room while thinking. Start a new chat, or choose a bigger context window in Settings."
+		n.Detail = "It ran out of room while thinking. Try a new chat or a bigger context window."
 	}
 	return problem("stopped", model, n)
 }
@@ -1494,7 +1520,7 @@ func refusal(tool, why string) Block {
 	case "write", "edit":
 		what = "a change"
 	}
-	return problem("review", "", catalog.Notice{Title: "Auto review stopped " + what, Detail: cmp.Or(why, "It didn't look like something you asked for.")})
+	return problem("review", "", catalog.Notice{Title: "Auto review stopped " + what, Detail: cmp.Or(why, "You didn't ask for it.")})
 }
 
 func review(d *agent.ReviewDecision) *Review {

@@ -83,34 +83,34 @@ type Notice struct {
 func (p Problem) Notice(name string) Notice {
 	switch p.Kind {
 	case "signin":
-		return Notice{Title: name + " needs an Ollama account", Detail: "An account is free. Ollama's cloud requires a plan or usage credits.", Link: "Sign in"}
+		return Notice{Title: "Sign in to use " + name, Detail: "An account is free. Cloud models require a plan or usage credits.", Link: "Sign in"}
 	case "plan":
 		return Notice{Title: name + " requires a plan or usage credits", Link: "See plans", URL: PlansURL}
 	case "team":
 		return Notice{Title: "Your team doesn't allow " + name, Detail: "Ask a team admin for access."}
 	case "missing":
-		return Notice{Title: "Couldn't find " + name, Detail: "Choose another model below."}
+		return Notice{Title: "Couldn't find " + name, Detail: "Choose another model."}
 	case "server":
-		return Notice{Title: "Ollama isn't running", Detail: "It may still be starting. Try again in a moment."}
+		return Notice{Title: "Ollama isn't running", Detail: "Try again in a moment."}
 	case "offline":
-		return Notice{Title: "Couldn't reach Ollama's cloud", Detail: "Check your internet connection, then try again."}
+		return Notice{Title: "Couldn't reach Ollama Cloud", Detail: "Check your internet connection."}
 	case "memory":
-		return Notice{Title: name + " ran out of memory", Detail: "Close other apps, or choose a smaller model."}
+		return Notice{Title: "Not enough memory for " + name, Detail: "Close other apps or choose a smaller model."}
 	case "stopped":
-		return Notice{Title: name + " stopped unexpectedly", Detail: "Try again. If it keeps happening, choose another model."}
+		return Notice{Title: name + " stopped unexpectedly"}
 	case "billing":
-		return Notice{Title: "Your Ollama payment needs attention", Detail: "Update your payment method to keep using cloud models.", Link: "Update billing", URL: BillingURL}
+		return Notice{Title: "Your payment needs attention", Detail: "Update your payment method to keep using cloud models.", Link: "Update billing", URL: BillingURL}
 	}
 
 	if p.Reason == "team" {
-		return Notice{Title: "Your team has reached its cloud limit", Detail: "Ask an admin to add usage credits."}
+		return Notice{Title: "Your team has reached its limit", Detail: "Ask an admin to add usage credits."}
 	}
 	if p.Reason == "max" {
 		return Notice{Title: "You've reached your monthly limit for usage credits", Link: "Raise limit", URL: CreditsURL}
 	}
-	n := Notice{Title: "You've reached your cloud limit"}
+	n := Notice{Title: "You've reached your limit"}
 	if period := map[string]string{"session": "session", "weekly": "weekly", "monthly": "monthly"}[p.Reason]; period != "" {
-		n.Title = "You've reached your " + period + " cloud limit"
+		n.Title = "You've reached your " + period + " limit"
 	}
 	if p.Upgrade {
 		n.Link, n.URL = "Upgrade for higher limits", UpgradeURL

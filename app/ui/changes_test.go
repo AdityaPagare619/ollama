@@ -324,7 +324,7 @@ func TestFolder(t *testing.T) {
 		t.Errorf("the next chat works in %q, want %q", got, own)
 	}
 	os.RemoveAll(other)
-	if err := s.chats.send(chat.ID, message{text: "hi"}, s.saved()); err == nil || !strings.Contains(err.Error(), "isn't there anymore") {
+	if err := s.chats.send(chat.ID, message{text: "hi"}, s.saved()); err == nil || !strings.Contains(err.Error(), "couldn't find") {
 		t.Errorf("sending with the folder gone: %v", err)
 	}
 }

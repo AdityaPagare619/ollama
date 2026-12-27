@@ -88,9 +88,6 @@ export function Settings() {
   // the Ollama card's settings couldn't be read, it's left out.
   if (!app || !asked || (!o && !oError)) return <section className="flex-1" />;
 
-  const reviewer = auto
-    ? `A model on this ${computer} reviews its own, so nothing leaves it.`
-    : `A model on this ${computer} reviews its own, which takes a context window of 128k.`;
   return (
     <Page>
       <fieldset
@@ -108,8 +105,8 @@ export function Settings() {
               label="Cloud"
               detail={
                 o.cloudLocked
-                  ? `Off because OLLAMA_NO_CLOUD is set on this ${computer}.`
-                  : "Use bigger models in Ollama's cloud, and web search."
+                  ? "Turned off by OLLAMA_NO_CLOUD."
+                  : "Use cloud models and web search."
               }
               control={
                 <Switch
@@ -124,7 +121,7 @@ export function Settings() {
               <Row
                 icon="globe"
                 label="Web search"
-                detail="Let models search the web and read pages to answer."
+                detail="Let models search the web."
                 control={
                   <Switch
                     label="Web search"
@@ -138,11 +135,7 @@ export function Settings() {
               <Row
                 icon="arrow.down.circle"
                 label="Update automatically"
-                detail={
-                  o.autoUpdate
-                    ? "New versions download, then wait for you to restart."
-                    : "New versions wait for you to download them."
-                }
+                detail="Download updates when they're available."
                 control={
                   <Switch
                     label="Update automatically"
@@ -155,7 +148,7 @@ export function Settings() {
             <Row
               icon="wifi"
               label="Share with other devices"
-              detail={`Computers and phones on your network can use the models on this ${computer}.`}
+              detail={"Let other devices on your network use your models."}
               control={
                 <Switch
                   label="Share with other devices"
@@ -169,7 +162,7 @@ export function Settings() {
               <Row
                 icon="circle.lefthalf"
                 label="Appearance"
-                detail={`Light, dark, or the same as this ${computer}.`}
+                detail={"Choose light, dark, or match your system."}
                 control={
                   <Choice
                     label="Appearance"
@@ -183,7 +176,7 @@ export function Settings() {
             <Row
               icon="folder"
               label="Model location"
-              detail="Models can be large. Pick a disk with room."
+              detail="Where your models are stored."
             >
               <Path
                 value={o.models}
@@ -197,7 +190,7 @@ export function Settings() {
             <Row
               icon="gearshape"
               label="Context window"
-              detail="More lets a model use longer chats and bigger files, and takes more memory."
+              detail="A bigger window fits longer chats and files but uses more memory."
             >
               <Stops
                 value={o.contextLength}
@@ -213,7 +206,7 @@ export function Settings() {
               icon="terminal"
               label="Agent mode"
               tag="Preview"
-              detail={`Let chats work in a folder on this ${computer}: read and edit files, run commands, and show what changed.`}
+              detail={"Let models edit files and run commands in a folder."}
               control={
                 <Switch
                   label="Agent mode"
@@ -226,7 +219,7 @@ export function Settings() {
               <Row
                 icon="lock.shield"
                 label="Auto review"
-                detail={`A reviewer checks each action before it runs, and asks you only when it isn't sure. It sees your recent messages and the action. ${reviewer}`}
+                detail={`Approve safe actions automatically and ask about the rest.${auto ? "" : ` Models on this ${computer} need a 128k context window.`}`}
                 control={
                   <Switch
                     label="Auto review"
@@ -239,7 +232,7 @@ export function Settings() {
             <Row
               icon="curlybraces"
               label="Developer mode"
-              detail="See the API request behind each reply, and its tokens, speed and stop reason."
+              detail="See the API request and stats behind each reply."
               control={
                 <Switch
                   label="Developer mode"
@@ -313,7 +306,7 @@ function AccountCard() {
         <div>
           <div className="text-[14px]/6 font-medium">Ollama account</div>
           <div className="text-[14px]/6 text-muted">
-            Couldn't reach your account. Is Ollama running?
+            Couldn't load your account.
           </div>
         </div>
       ) : account.signedIn ? (
@@ -518,7 +511,7 @@ function ThinkingRow() {
     <Row
       icon="lightbulb"
       label="Show thinking"
-      detail="See what a model thought before it answered."
+      detail="See how a model thinks before it answers."
       control={
         <Switch label="Show thinking" checked={on} onChange={showThinking} />
       }

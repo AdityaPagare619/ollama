@@ -376,7 +376,7 @@ func diff(path string, before, after []byte) (patch string, added, removed int) 
 
 // The methods below are the page's operations on changes.
 
-var errWorking = errors.New("wait for the reply, or stop it")
+var errWorking = errors.New("wait for the reply to finish, or stop it")
 
 // changesIn returns the files changed in a chat, with their diffs: by the
 // reply that block ends, or with no block, by every reply together, or in
