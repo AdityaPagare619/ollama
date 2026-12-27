@@ -74,8 +74,6 @@ type Host struct {
 	// Update installs the update that's downloaded, and starts the app
 	// again.
 	Update func() error
-	// Apps connects apps on this computer, such as Claude, to Ollama.
-	Apps Apps
 	// Notify tells the person something, unless they're looking at the
 	// window.
 	Notify func(Notice)
@@ -174,9 +172,6 @@ func (s *Server) carryOn(ctx context.Context, id string) error {
 // Handle runs one operation with its JSON arguments. It's the only way the
 // page changes anything.
 func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (any, error) {
-	if app, action, ok := strings.Cut(op, "."); ok && app == "apps" {
-		return s.apps(ctx, action, args)
-	}
 	var a struct {
 		ID    string `json:"id"`
 		Text  string `json:"text"`
@@ -223,6 +218,8 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 			personLanguage.Store(a.Language)
 		}
 		return s.state(ctx), nil
+	case "apps.list":
+		return launched(), nil
 	case "chat.list":
 		return s.list(), nil
 	case "chat.search":
@@ -643,7 +640,6 @@ type User struct {
 type Can struct {
 	Folders bool `json:"folders"`
 	Files   bool `json:"files"`
-	Apps    bool `json:"apps"`
 	Updates bool `json:"updates"`
 	Reveal  bool `json:"reveal"`
 }
@@ -661,7 +657,7 @@ func (s *Server) state(ctx context.Context) State {
 		Folder:     ownFolder(),
 		Onboarding: s.onboarding(),
 		Page:       page,
-		Host:       Can{Folders: s.Host.PickFolder != nil, Files: s.Host.PickFiles != nil, Apps: s.Host.Apps != nil, Updates: s.Host.AutoUpdate != nil, Reveal: s.Host.Reveal != nil},
+		Host:       Can{Folders: s.Host.PickFolder != nil, Files: s.Host.PickFiles != nil, Updates: s.Host.AutoUpdate != nil, Reveal: s.Host.Reveal != nil},
 		Update:     s.update,
 	}
 }

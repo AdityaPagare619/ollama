@@ -14,30 +14,15 @@
 
 extern NSString *SystemWidePath;
 
-static NSString *const ClaudeDownloadPageURL = @"https://claude.com/download";
-
-@interface AppDelegate () <NSURLSessionDownloadDelegate>
+@interface AppDelegate ()
 @property(strong, nonatomic) NSStatusItem *statusItem;
 @property(assign, nonatomic) BOOL updateAvailable;
 @property(assign, nonatomic) BOOL systemShutdownInProgress;
 @property(strong, nonatomic) NSMenuItem *updateAvailableMenuItem;
 @property(strong, nonatomic) NSMenuItem *restartMenuItem;
-@property(strong, nonatomic) NSURLSession *claudeDownloadSession;
-@property(strong, nonatomic) NSURLSessionDownloadTask *claudeDownloadTask;
-@property(strong, nonatomic) NSAlert *claudeDownloadAlert;
-@property(strong, nonatomic) NSProgressIndicator *claudeDownloadProgress;
-@property(strong, nonatomic) NSURL *claudeDownloadedInstallerURL;
-@property(strong, nonatomic) NSError *claudeDownloadError;
-@property(assign, nonatomic) BOOL claudeDownloadCancelled;
-@property(assign, nonatomic) BOOL claudeDownloadCompleted;
-@property(assign, nonatomic) BOOL claudeDownloadModalRunning;
 @property(assign, nonatomic) BOOL quitInProgress;
 @property(assign, nonatomic) BOOL systemTerminationReplyPending;
 @property(strong, nonatomic) NSApplication *systemTerminationApplication;
-- (enum ClaudeInstallResult)downloadClaude;
-- (enum ClaudeInstallResult)finishDesktopDownload;
-- (void)showClaudeDownloadFailure:(NSError *)error;
-- (void)showClaudeInstallFailure:(NSError *)error;
 - (void)requestQuit;
 - (void)completeSystemTermination;
 @end
@@ -83,6 +68,9 @@ static NSImage *ollamaApplicationIcon(void) {
             if (path && ([path isEqualToString:@"/connect"] || [url.host isEqualToString:@"connect"])) {
                 // Special case: handle connect by opening browser instead of app
                 handleConnectURL();
+            } else if ([url.host isEqualToString:@"claude"]) {
+                // ollama launch claude-desktop needs the gateway, not the window.
+                StartClaudeGateway();
             } else if (path && ([path isEqualToString:@"/apps"] || [url.host isEqualToString:@"apps"])) {
                 [self appsUI];
             } else {
@@ -379,286 +367,6 @@ static NSImage *ollamaApplicationIcon(void) {
     [self uiRequest:@"/"];
 }
 
-- (void)showClaudeDownloadFailure:(NSError *)error {
-    appLogInfo([NSString stringWithFormat:@"Unable to download Claude: %@",
-                                          error]);
-    NSAlert *alert = [[NSAlert alloc] init];
-    [alert setAlertStyle:NSAlertStyleWarning];
-    [alert setIcon:ollamaApplicationIcon()];
-    [alert setMessageText:@"Claude couldn’t be downloaded"];
-    [alert setInformativeText:
-        @"Try again or download Claude from its website."];
-    [alert addButtonWithTitle:@"Open download page"];
-    [alert addButtonWithTitle:@"Cancel"];
-    if ([alert runModal] == NSAlertFirstButtonReturn) {
-        [[NSWorkspace sharedWorkspace]
-            openURL:[NSURL URLWithString:ClaudeDownloadPageURL]];
-    }
-}
-
-- (void)showClaudeInstallFailure:(NSError *)error {
-    appLogInfo([NSString stringWithFormat:@"Unable to install Claude: %@",
-                                          error]);
-    NSAlert *alert = [[NSAlert alloc] init];
-    [alert setAlertStyle:NSAlertStyleWarning];
-    [alert setIcon:ollamaApplicationIcon()];
-    [alert setMessageText:@"Claude couldn’t be installed"];
-    [alert setInformativeText:
-        @"Try again or install Claude from its website."];
-    [alert addButtonWithTitle:@"Open download page"];
-    [alert addButtonWithTitle:@"Cancel"];
-    if ([alert runModal] == NSAlertFirstButtonReturn) {
-        [[NSWorkspace sharedWorkspace]
-            openURL:[NSURL URLWithString:ClaudeDownloadPageURL]];
-    }
-}
-
-- (enum ClaudeInstallResult)downloadClaude {
-    if (self.claudeDownloadTask != nil) {
-        return ClaudeInstallCancelled;
-    }
-
-    char *downloadAuthorization = NULL;
-    char *downloadURL = ClaudeDesktopDownloadRequest(&downloadAuthorization);
-    NSString *downloadURLString = downloadURL == NULL
-        ? nil
-        : [NSString stringWithUTF8String:downloadURL];
-    NSString *authorization = downloadAuthorization == NULL
-        ? nil
-        : [NSString stringWithUTF8String:downloadAuthorization];
-    free(downloadURL);
-    free(downloadAuthorization);
-    NSURL *url = downloadURLString == nil
-        ? nil
-        : [NSURL URLWithString:downloadURLString];
-    if (url == nil || authorization.length == 0) {
-        NSError *error = [NSError
-            errorWithDomain:@"com.ollama.app"
-                       code:3
-                   userInfo:@{NSLocalizedDescriptionKey:
-                       @"Ollama could not authenticate the download request."}];
-        [self showClaudeDownloadFailure:error];
-        return ClaudeInstallFailed;
-    }
-
-    self.claudeDownloadAlert = [[NSAlert alloc] init];
-    [self.claudeDownloadAlert setAlertStyle:NSAlertStyleInformational];
-    [self.claudeDownloadAlert setIcon:ollamaApplicationIcon()];
-    [self.claudeDownloadAlert setMessageText:
-        @"Downloading Claude"];
-    [self.claudeDownloadAlert setInformativeText:
-        @"Claude will be installed when the download finishes."];
-    [self.claudeDownloadAlert addButtonWithTitle:@"Cancel"];
-    self.claudeDownloadProgress = [[NSProgressIndicator alloc]
-        initWithFrame:NSMakeRect(0, 0, 260, 12)];
-    [self.claudeDownloadProgress setStyle:NSProgressIndicatorStyleBar];
-    [self.claudeDownloadProgress setMinValue:0];
-    [self.claudeDownloadProgress setMaxValue:100];
-    [self.claudeDownloadProgress setIndeterminate:YES];
-    [self.claudeDownloadProgress startAnimation:nil];
-    [self.claudeDownloadAlert setAccessoryView:self.claudeDownloadProgress];
-
-    self.claudeDownloadCancelled = NO;
-    self.claudeDownloadCompleted = NO;
-    self.claudeDownloadedInstallerURL = nil;
-    self.claudeDownloadError = nil;
-    NSURLSessionConfiguration *configuration =
-        [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    self.claudeDownloadSession = [NSURLSession
-        sessionWithConfiguration:configuration
-                        delegate:self
-                   delegateQueue:[NSOperationQueue mainQueue]];
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
-    if (authorization.length > 0) {
-        [request setValue:authorization forHTTPHeaderField:@"Authorization"];
-    }
-    self.claudeDownloadTask = [self.claudeDownloadSession
-        downloadTaskWithRequest:request];
-
-    [NSApp activateIgnoringOtherApps:YES];
-    [self.claudeDownloadTask resume];
-    self.claudeDownloadModalRunning = YES;
-    NSModalResponse response = [self.claudeDownloadAlert runModal];
-    self.claudeDownloadModalRunning = NO;
-    if (response == NSAlertFirstButtonReturn &&
-        !self.claudeDownloadCompleted) {
-        self.claudeDownloadCancelled = YES;
-        [self.claudeDownloadTask cancel];
-        return ClaudeInstallCancelled;
-    }
-    if (self.claudeDownloadCompleted) {
-        return [self finishDesktopDownload];
-    }
-    return ClaudeInstallCancelled;
-}
-
-- (void)URLSession:(NSURLSession *)session
-              task:(NSURLSessionTask *)task
-willPerformHTTPRedirection:(NSHTTPURLResponse *)response
-        newRequest:(NSURLRequest *)request
-  completionHandler:(void (^)(NSURLRequest * _Nullable))completionHandler {
-    (void)response;
-    if (session != self.claudeDownloadSession ||
-        task != self.claudeDownloadTask) {
-        completionHandler(request);
-        return;
-    }
-    NSMutableURLRequest *redirect = [request mutableCopy];
-    [redirect setValue:nil forHTTPHeaderField:@"Authorization"];
-    completionHandler(redirect);
-}
-
-- (void)URLSession:(NSURLSession *)session
-      downloadTask:(NSURLSessionDownloadTask *)downloadTask
-      didWriteData:(int64_t)bytesWritten
- totalBytesWritten:(int64_t)totalBytesWritten
-totalBytesExpectedToWrite:(int64_t)totalBytesExpectedToWrite {
-    (void)session;
-    (void)bytesWritten;
-    if (downloadTask != self.claudeDownloadTask ||
-        totalBytesExpectedToWrite <= 0) {
-        return;
-    }
-    if (self.claudeDownloadProgress.indeterminate) {
-        [self.claudeDownloadProgress stopAnimation:nil];
-        [self.claudeDownloadProgress setIndeterminate:NO];
-    }
-    [self.claudeDownloadProgress
-        setDoubleValue:(100.0 * totalBytesWritten) /
-                       totalBytesExpectedToWrite];
-}
-
-- (void)URLSession:(NSURLSession *)session
-      downloadTask:(NSURLSessionDownloadTask *)downloadTask
-didFinishDownloadingToURL:(NSURL *)location {
-    (void)session;
-    if (downloadTask != self.claudeDownloadTask ||
-        self.claudeDownloadCancelled) {
-        return;
-    }
-
-    NSError *error = nil;
-    NSHTTPURLResponse *response =
-        [downloadTask.response isKindOfClass:[NSHTTPURLResponse class]]
-            ? (NSHTTPURLResponse *)downloadTask.response
-            : nil;
-    NSString *host = response.URL.host.lowercaseString;
-    BOOL trustedHost = [host isEqualToString:@"claude.ai"] ||
-        [host hasSuffix:@".claude.ai"];
-    if (response.statusCode != 200 || !trustedHost ||
-        ![response.URL.scheme isEqualToString:@"https"]) {
-        error = [NSError
-            errorWithDomain:@"com.ollama.app"
-                       code:1
-                   userInfo:@{NSLocalizedDescriptionKey:
-                       @"Claude returned an invalid download response."}];
-    }
-
-    if (error == nil) {
-        NSDictionary *attributes = [[NSFileManager defaultManager]
-            attributesOfItemAtPath:location.path
-                             error:&error];
-        if (error == nil && [attributes fileSize] < 1024 * 1024) {
-            error = [NSError
-                errorWithDomain:@"com.ollama.app"
-                       code:2
-                   userInfo:@{NSLocalizedDescriptionKey:
-                           @"Claude returned an incomplete download."}];
-        }
-    }
-
-    if (error == nil) {
-        NSString *fileName = [NSString
-            stringWithFormat:@"Claude-%@.zip",
-                             [NSUUID UUID].UUIDString];
-        NSURL *installerURL = [NSURL fileURLWithPath:
-            [NSTemporaryDirectory() stringByAppendingPathComponent:fileName]];
-        if ([[NSFileManager defaultManager] moveItemAtURL:location
-                                                   toURL:installerURL
-                                                   error:&error]) {
-            self.claudeDownloadedInstallerURL = installerURL;
-        }
-    }
-    self.claudeDownloadError = error;
-}
-
-- (void)URLSession:(NSURLSession *)session
-              task:(NSURLSessionTask *)task
-didCompleteWithError:(NSError *)error {
-    if (session != self.claudeDownloadSession ||
-        task != self.claudeDownloadTask) {
-        return;
-    }
-    if (error != nil && !self.claudeDownloadCancelled) {
-        self.claudeDownloadError = error;
-    }
-    self.claudeDownloadCompleted = YES;
-    if (self.claudeDownloadModalRunning) {
-        [NSApp abortModal];
-        return;
-    }
-    [self finishDesktopDownload];
-}
-
-- (enum ClaudeInstallResult)finishDesktopDownload {
-    BOOL cancelled = self.claudeDownloadCancelled;
-
-    [self.claudeDownloadProgress stopAnimation:nil];
-    [self.claudeDownloadAlert.window orderOut:nil];
-    [self.claudeDownloadSession finishTasksAndInvalidate];
-    self.claudeDownloadTask = nil;
-    self.claudeDownloadSession = nil;
-    self.claudeDownloadProgress = nil;
-    self.claudeDownloadAlert = nil;
-
-    if (cancelled) {
-        self.claudeDownloadError = nil;
-        self.claudeDownloadedInstallerURL = nil;
-        self.claudeDownloadCancelled = NO;
-        self.claudeDownloadCompleted = NO;
-        return ClaudeInstallCancelled;
-    }
-    if (self.claudeDownloadError != nil ||
-        self.claudeDownloadedInstallerURL == nil) {
-        if (self.claudeDownloadError == nil) {
-            self.claudeDownloadError = [NSError
-                errorWithDomain:@"com.ollama.app"
-                           code:3
-                       userInfo:@{NSLocalizedDescriptionKey:
-                           @"The Claude installer was not downloaded."}];
-        }
-        [self showClaudeDownloadFailure:self.claudeDownloadError];
-        self.claudeDownloadError = nil;
-        self.claudeDownloadedInstallerURL = nil;
-        self.claudeDownloadCancelled = NO;
-        self.claudeDownloadCompleted = NO;
-        return ClaudeInstallFailed;
-    }
-    BOOL installed = InstallClaudeDesktopArchive(
-        self.claudeDownloadedInstallerURL.fileSystemRepresentation);
-    NSError *removeError = nil;
-    [[NSFileManager defaultManager]
-        removeItemAtURL:self.claudeDownloadedInstallerURL
-                  error:&removeError];
-    if (removeError != nil) {
-        appLogInfo([NSString stringWithFormat:
-            @"Unable to remove downloaded Claude archive: %@", removeError]);
-    }
-    if (!installed) {
-        NSError *installError = [NSError
-            errorWithDomain:@"com.ollama.app"
-                       code:4
-                   userInfo:@{NSLocalizedDescriptionKey:
-                       @"Claude could not be installed."}];
-        [self showClaudeInstallFailure:installError];
-    }
-    self.claudeDownloadError = nil;
-    self.claudeDownloadedInstallerURL = nil;
-    self.claudeDownloadCancelled = NO;
-    self.claudeDownloadCompleted = NO;
-    return installed ? ClaudeInstallerOpened : ClaudeInstallFailed;
-}
-
 - (void)appsUI {
     [self uiRequest:@"/connect"];
 }
@@ -784,8 +492,7 @@ didCompleteWithError:(NSError *)error {
         return;
     }
 
-    BOOL restartClaude = IsClaudeDesktopRunning();
-    if (restartClaude) {
+    if (IsClaudeDesktopRunning()) {
         NSAlert *alert = [[NSAlert alloc] init];
         [alert setAlertStyle:NSAlertStyleWarning];
         [alert setIcon:ollamaApplicationIcon()];
@@ -801,7 +508,7 @@ didCompleteWithError:(NSError *)error {
 
     self.quitInProgress = YES;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        BOOL succeeded = SetClaudeGatewayInstalled(false, restartClaude);
+        BOOL succeeded = RemoveClaudeGateway();
         dispatch_async(dispatch_get_main_queue(), ^{
             if (self.systemTerminationReplyPending) {
                 if (!succeeded) {
@@ -1359,21 +1066,6 @@ void requestUpdate() {
     });
 }
 
-enum ClaudeInstallResult installClaudeDesktop(void) {
-    __block enum ClaudeInstallResult result = ClaudeInstallFailed;
-    void (^install)(void) = ^{
-        if (appDelegate != nil) {
-            result = [appDelegate downloadClaude];
-        }
-    };
-    if ([NSThread isMainThread]) {
-        install();
-    } else {
-        dispatch_sync(dispatch_get_main_queue(), install);
-    }
-    return result;
-}
-
 void quit() {
     dispatch_async(dispatch_get_main_queue(), ^{
       [appDelegate quit];
@@ -1400,28 +1092,15 @@ void unregisterSelfFromLoginItem() {
     });
 }
 
-// confirmAlert asks the person to confirm what the page asks, with the
-// app's wording for restarting Claude Desktop.
+// confirmAlert asks the person to confirm what the page asks.
 bool confirmAlert(const char *text) {
     NSString *message = [NSString stringWithUTF8String:text];
     NSAlert *alert = [[NSAlert alloc] init];
     [alert setAlertStyle:NSAlertStyleWarning];
     [alert setIcon:ollamaApplicationIcon()];
 
-    if ([message isEqualToString:@"Restart Claude Desktop to use Ollama? Any running task will stop."]) {
-        [alert setMessageText:@"Restart Claude Desktop to use Ollama?"];
-        [alert setInformativeText:
-            @"Claude Desktop must restart to use Ollama. Any running task will stop."];
-        [alert addButtonWithTitle:@"Restart Claude Desktop"];
-    } else if ([message isEqualToString:@"Restart Claude Desktop to remove Ollama? Any running task will stop."]) {
-        [alert setMessageText:@"Restart Claude Desktop to remove Ollama?"];
-        [alert setInformativeText:
-            @"Claude Desktop must restart to remove Ollama. Any running task will stop."];
-        [alert addButtonWithTitle:@"Restart Claude Desktop"];
-    } else {
-        [alert setMessageText:message];
-        [alert addButtonWithTitle:@"Confirm"];
-    }
+    [alert setMessageText:message];
+    [alert addButtonWithTitle:@"Confirm"];
     [alert addButtonWithTitle:@"Cancel"];
 
     return [alert runModal] == NSAlertFirstButtonReturn;

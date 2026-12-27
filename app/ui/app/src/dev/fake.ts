@@ -490,7 +490,6 @@ export function fake(emit: (e: Event) => void) {
     host: {
       folders: true,
       files: true,
-      apps: true,
       updates: true,
       reveal: true,
     },
@@ -806,63 +805,22 @@ export function fake(emit: (e: Event) => void) {
             // &avatar=<url> gives the account a picture.
             avatar: q.get("avatar") ?? undefined,
           },
-    "apps.list": () => ({
-      connected: ["claude"],
-      launched: [
-        {
-          id: "claude",
-          name: "Claude Code",
-          description: "Anthropic's coding agent",
-          installed: true,
-          command: "ollama launch claude",
-        },
-        {
-          id: "terminal",
-          name: "Terminal",
-          description: "Run local models from your terminal",
-          installed: true,
-          command: "ollama",
-        },
-      ],
-    }),
-    "apps.state": (a) =>
-      a.app === "claude"
-        ? {
-            supported: true,
-            installed: true,
-            connected: false,
-            used: false,
-            configured: false,
-            running: false,
-            startFailed: false,
-            portConflict: false,
-            routedRequests: 0,
-            autoMode: false,
-          }
-        : {
-            status: {
-              supported: true,
-              installed: false,
-              connected: false,
-              used: false,
-              running: false,
-              maxModels: 3,
-              requests: 0,
-            },
-            models: {
-              settings: {
-                supported: true,
-                installed: false,
-                connected: false,
-                running: false,
-                usesDefaults: true,
-                selected: [],
-                available: [],
-                models: [],
-                maxModels: 3,
-              },
-            },
-          },
+    "apps.list": () => [
+      {
+        id: "claude",
+        name: "Claude Code",
+        description: "Anthropic's coding agent",
+        installed: true,
+        command: "ollama launch claude",
+      },
+      {
+        id: "terminal",
+        name: "Terminal",
+        description: "Run local models from your terminal",
+        installed: true,
+        command: "ollama",
+      },
+    ],
   };
 
   // stream plays a turn: the message, a moment's thought, a command, then a

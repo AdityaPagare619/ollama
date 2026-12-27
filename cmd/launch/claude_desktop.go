@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,6 +30,8 @@ const (
 	claudeDesktopSuccessMessage  = "Claude Desktop profile changed to Ollama."
 	claudeDesktopRestoreMessage  = "To restore the usual Claude profile, run: ollama launch claude-desktop --restore"
 	claudeDesktopRestoredMessage = "Claude Desktop restored to the usual Claude profile."
+	// claudeDesktopModelRoute is the Claude model that --model stands in for.
+	claudeDesktopModelRoute = "claude-sonnet-5"
 )
 
 // Cowork needs unrestricted egress for user-configured plugins and MCP servers.
@@ -47,6 +50,8 @@ var (
 	claudeDesktopGlob           = filepath.Glob
 	claudeDesktopProbeGateway   = proxy.ProbeClaudeDesktop
 	claudeDesktopFetchCatalog   = proxy.FetchClaudeDesktopCatalog
+	claudeDesktopGatewayWait    = 20 * time.Second
+	claudeDesktopAskGateway     = func() error { return exec.Command("open", "-g", "ollama://claude").Run() }
 )
 
 // ClaudeDesktop configures and launches Claude Desktop in third-party
@@ -450,6 +455,81 @@ func claudeDesktopRestoreSupported() error {
 		return nil
 	}
 	return errors.New("Claude Desktop restore is only supported on macOS and Windows")
+}
+
+// launchClaudeDesktop connects Claude Desktop to Ollama and opens it. With a
+// model, Claude has only that one; or else the ones it had, or the recommended.
+func launchClaudeDesktop(req IntegrationLaunchRequest) error {
+	c := &ClaudeDesktop{}
+	if len(req.ExtraArgs) > 0 {
+		return errors.New("claude-desktop does not accept extra arguments")
+	}
+	if err := EnsureIntegrationInstalled(claudeDesktopIntegrationName, c); err != nil {
+		return err
+	}
+	running, err := claudeDesktopIsRunning(context.Background())
+	if err != nil {
+		return fmt.Errorf("check whether Claude Desktop is running: %w", err)
+	}
+	if running {
+		if ok, err := ConfirmPrompt("Restart Claude Desktop to use Ollama?"); err != nil || !ok {
+			return err
+		}
+	}
+	if err := startClaudeDesktopGateway(req.ModelOverride); err != nil {
+		return err
+	}
+	autoMode, err := claudeDesktopAutoModePreference()
+	if err != nil {
+		return err
+	}
+	// Only cloud models can do Auto mode. The recommended ones are.
+	if mapped := ClaudeDesktopModels(); len(mapped) > 0 {
+		autoMode = autoMode && slices.ContainsFunc(mapped, isCloudModelName)
+	}
+	if err := c.SetInstalledFromDesktopWithAutoMode(true, true, autoMode); err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "\n%s Keep Ollama open while you use it.\n%s\n", claudeDesktopSuccessMessage, claudeDesktopRestoreMessage)
+	return nil
+}
+
+// startClaudeDesktopGateway has the Ollama app start the gateway Claude talks
+// to, with model if there is one, and waits for it.
+func startClaudeDesktopGateway(model string) error {
+	ready := ensureClaudeDesktopGateway
+	if model != "" {
+		mapping := map[string]string{claudeDesktopModelRoute: model}
+		want := proxy.MapClaudeDesktopModels(nil, mapping)
+		if len(want) == 0 {
+			return fmt.Errorf("Claude Desktop can't use %q", model)
+		}
+		if err := SaveClaudeDesktopModelMappings(mapping); err != nil {
+			return err
+		}
+		ready = func() error {
+			models := claudeDesktopCatalog()
+			if len(models) != 1 || models[0].DisplayName != want[0].DisplayName {
+				return errors.New("the gateway doesn't have the model yet")
+			}
+			return nil
+		}
+	}
+	if ready() == nil {
+		return nil
+	}
+	if err := claudeDesktopAskGateway(); err != nil {
+		return fmt.Errorf("open the Ollama app and try again: %w", err)
+	}
+	for deadline := time.Now().Add(claudeDesktopGatewayWait); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		if ready() == nil {
+			return nil
+		}
+	}
+	if model != "" {
+		return fmt.Errorf("Ollama couldn't connect Claude Desktop to %s. Check that it's downloaded, or that you're signed in if it's a cloud model", model)
+	}
+	return errors.New("Ollama couldn't connect Claude Desktop. Sign in with 'ollama signin', or choose a model you have with --model")
 }
 
 func ensureClaudeDesktopGateway() error {

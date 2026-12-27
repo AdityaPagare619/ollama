@@ -193,7 +193,6 @@ export type AppState = {
   host: {
     folders: boolean;
     files: boolean;
-    apps: boolean;
     updates: boolean;
     reveal: boolean;
   };
@@ -275,51 +274,11 @@ export type Event =
   | { seq: number; type: "view.toggle"; name: string }
   | { seq: number; type: "window.full"; on: boolean };
 
-// Apps: Claude Desktop (app/cmd/app/apps_darwin.go), and the
-// apps started from a terminal (app/ui/apps.go).
-type Launched = {
+// Launched is an app started from a terminal, with its command (ui.Launched).
+export type Launched = {
   id: string;
   name: string;
   description: string;
   installed: boolean;
   command: string;
-};
-
-export type AppList = { connected: string[]; launched: Launched[] };
-
-type ClaudeModel = {
-  name: string;
-  displayName: string;
-  description?: string;
-  cloud: boolean;
-  selected: boolean;
-  autoMode: boolean;
-  availability: string;
-  reason?: string;
-  requiredPlan?: string;
-};
-
-export type Claude = {
-  supported: boolean;
-  used: boolean;
-  installed: boolean;
-  configured: boolean;
-  connected: boolean;
-  running: boolean;
-  startFailed: boolean;
-  portConflict: boolean;
-  gatewayPort?: number;
-  routedRequests: number;
-  error?: string;
-  autoMode: boolean;
-  modelSource?: string;
-  models?: ClaudeModel[];
-  mappings?: { routeId: string; routeName: string; model?: string }[];
-};
-
-export type ClaudeResult = {
-  status: Claude;
-  error?: string;
-  mappingsApplied?: boolean;
-  restartConfirmationRequired?: boolean;
 };

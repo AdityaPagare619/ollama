@@ -213,6 +213,78 @@ func TestLaunchIntegration_ClaudeDesktopDoesNotRequireLocalCloudSignIn(t *testin
 	}
 }
 
+// TestLaunchClaudeDesktop checks it asks the app for the gateway only when it's
+// not there, waits for it to have the model asked for, keeps the models it had
+// if none is, and leaves everything as it is if the person won't restart Claude.
+func TestLaunchClaudeDesktop(t *testing.T) {
+	had := map[string]string{"claude-opus-5": "kimi-k3:cloud"}
+	for _, tt := range []struct {
+		name, model              string
+		up, running, no, never   bool
+		asked, opened, connected bool
+		models                   map[string]string
+	}{
+		{name: "gateway up", up: true, opened: true, connected: true, models: had},
+		{name: "gateway down", asked: true, opened: true, connected: true, models: had},
+		{name: "a model", model: "qwen4", up: true, asked: true, opened: true, connected: true, models: map[string]string{claudeDesktopModelRoute: "qwen4"}},
+		{name: "Claude running", up: true, running: true, opened: true, connected: true, models: had},
+		{name: "no to restarting", model: "qwen4", running: true, no: true, models: had},
+		{name: "gateway never comes", never: true, asked: true, models: had},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			setTestHome(t, home)
+			withClaudeDesktopPlatform(t, "darwin")
+			withInteractiveSession(t, true)
+			withLauncherHooks(t)
+			if err := os.MkdirAll(filepath.Join(home, "Applications", "Claude.app"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := SaveClaudeDesktopModelMappings(had); err != nil {
+				t.Fatal(err)
+			}
+			up, running, asked, opened := tt.up, tt.running, false, false
+			ask, wait := claudeDesktopAskGateway, claudeDesktopGatewayWait
+			t.Cleanup(func() { claudeDesktopAskGateway, claudeDesktopGatewayWait = ask, wait })
+			claudeDesktopGatewayWait = 300 * time.Millisecond
+			serves := had
+			claudeDesktopAskGateway = func() error {
+				asked = true
+				if !tt.never {
+					up, serves = true, ClaudeDesktopModelMappings()
+				}
+				return nil
+			}
+			claudeDesktopProbeGateway = func(context.Context, string) error {
+				if !up {
+					return errors.New("not up")
+				}
+				return nil
+			}
+			claudeDesktopFetchCatalog = func(context.Context, *http.Client, string, string) ([]proxy.ClaudeDesktopCatalogModel, error) {
+				var rows []proxy.ClaudeDesktopCatalogModel
+				for _, m := range proxy.MapClaudeDesktopModels(nil, serves) {
+					rows = append(rows, proxy.ClaudeDesktopCatalogModel{ID: m.GatewayID(), DisplayName: m.DisplayName})
+				}
+				return rows, nil
+			}
+			withClaudeDesktopProcessHooks(t, func() bool { return running }, func() error { running = false; return nil }, func() error { opened = true; return nil })
+			DefaultConfirmPrompt = func(string, ConfirmOptions) (bool, error) { return !tt.no, nil }
+
+			err := LaunchIntegration(t.Context(), IntegrationLaunchRequest{Name: "claude-desktop", ModelOverride: tt.model})
+			if (err != nil) != tt.never {
+				t.Fatalf("err = %v", err)
+			}
+			if connected := (&ClaudeDesktop{}).UsesOllamaGateway(); asked != tt.asked || opened != tt.opened || connected != tt.connected {
+				t.Errorf("asked = %t, opened = %t, connected = %t", asked, opened, connected)
+			}
+			if got := ClaudeDesktopModelMappings(); !maps.Equal(got, tt.models) {
+				t.Errorf("models = %v, want %v", got, tt.models)
+			}
+		})
+	}
+}
+
 func TestClaudeDesktopConfigureWritesOllamaCloudProfile(t *testing.T) {
 	tmpDir := t.TempDir()
 	setTestHome(t, tmpDir)

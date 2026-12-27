@@ -12,14 +12,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ollama/ollama/api"
-	"github.com/ollama/ollama/app/store"
 	"github.com/ollama/ollama/cmd/launch"
 	"github.com/ollama/ollama/internal/proxy"
 )
@@ -122,23 +120,6 @@ func TestCurrentClaudeDesktopCloudModelsUsesAccountEndpoint(t *testing.T) {
 	}
 }
 
-func TestClaudeDesktopDownloadEndpointUsesTypedZipContract(t *testing.T) {
-	useTestOllamaRequestSigner(t)
-	req, err := newSignedOllamaRequest(context.Background(), http.MethodGet, claudeDesktopDownloadEndpoint("http://127.0.0.1:18080/"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := req.URL.Path, "/download-app"; got != want {
-		t.Fatalf("path = %q, want %q", got, want)
-	}
-	if query := req.URL.Query(); query.Get("app") != "claude-desktop" || query.Get("type") != "mac-zip" || query.Get("ts") == "" {
-		t.Fatalf("query = %q", req.URL.RawQuery)
-	}
-	if req.Header.Get("Authorization") != "test-public-key:test-signature" {
-		t.Fatal("Claude Desktop download request is missing public-key identity")
-	}
-}
-
 func TestClaudeEndpointRequestsSignCompleteRequestURI(t *testing.T) {
 	previousSigner := signOllamaData
 	t.Cleanup(func() {
@@ -162,48 +143,6 @@ func TestClaudeEndpointRequestsSignCompleteRequestURI(t *testing.T) {
 		if want := http.MethodGet + "," + req.URL.RequestURI(); challenge != want {
 			t.Fatalf("challenge = %q, want %q", challenge, want)
 		}
-	}
-}
-
-func TestClaudeEndpointRequestsAreNotSentUnsigned(t *testing.T) {
-	previousSigner := signOllamaData
-	signOllamaData = func(context.Context, []byte) (string, error) {
-		return "", errors.New("signing unavailable")
-	}
-	t.Cleanup(func() {
-		signOllamaData = previousSigner
-	})
-
-	called := false
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-		called = true
-	}))
-	defer server.Close()
-	previousClient := claudeRecommendationsClient
-	previousEndpoint := claudeRecommendationsEndpoint
-	claudeRecommendationsClient = server.Client()
-	claudeRecommendationsEndpoint = func() string {
-		return server.URL + "/api/experimental/model-recommendations?app=claude-desktop"
-	}
-	t.Cleanup(func() {
-		claudeRecommendationsClient = previousClient
-		claudeRecommendationsEndpoint = previousEndpoint
-	})
-
-	models, source := loadClaudeDesktopModels(context.Background())
-	if source != "fallback" {
-		t.Fatalf("model source = %q, want fallback", source)
-	}
-	for _, model := range models {
-		if model.Recommended {
-			t.Fatalf("offline fallback model %q must not enable Auto mode", model.Name)
-		}
-	}
-	if called {
-		t.Fatal("model recommendations request was sent without identity")
-	}
-	if _, err := newSignedOllamaRequest(context.Background(), http.MethodGet, claudeDesktopDownloadEndpoint(server.URL)); err == nil {
-		t.Fatal("Claude Desktop download request succeeded without identity")
 	}
 }
 
@@ -875,82 +814,12 @@ func TestIncludeSelectedClaudeDesktopModelsKeepsCustomModels(t *testing.T) {
 	}
 }
 
-func TestSelectKnownClaudeDesktopModelsAllowsInstalledModelsOnly(t *testing.T) {
-	available := proxy.DefaultClaudeDesktopModels()
-	selected, err := selectKnownClaudeDesktopModels(available, nil, []string{"qwen3:8b"}, []string{"qwen3:8b"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(selected) != 1 || selected[0].Name != "qwen3:8b" {
-		t.Fatalf("selected models = %+v, want installed qwen3:8b", selected)
-	}
-
-	selected, err = selectKnownClaudeDesktopModels(available, nil, nil, []string{"deepseek-v4-flash:0731:cloud"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(selected) != 1 || selected[0].Name != "deepseek-v4-flash" || selected[0].OllamaModel != "deepseek-v4-flash:0731:cloud" {
-		t.Fatalf("selected cloud model = %+v", selected)
-	}
-
-	if _, err := selectKnownClaudeDesktopModels(available, nil, []string{"qwen3:8b"}, []string{"made-up-model"}); err == nil {
-		t.Fatal("expected an arbitrary model name to be rejected")
-	}
-
-	accountCloud := proxy.ClaudeDesktopModelsFromCloudInventory([]string{"custom:cloud"})
-	selected, err = selectKnownClaudeDesktopModels(append(available, accountCloud...), nil, nil, []string{"custom:cloud"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(selected) != 1 || selected[0].OllamaModel != "custom:cloud" || selected[0].Recommended {
-		t.Fatalf("account cloud selection = %+v", selected)
-	}
-
-	// The five-model selection cap must not make later installed models
-	// unselectable. The cap applies to the final selection, not the inventory.
-	localNames := []string{"local-1", "local-2", "local-3", "local-4", "local-5", "local-6"}
-	selected, err = selectKnownClaudeDesktopModels(available, nil, localNames, []string{"local-6"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(selected) != 1 || selected[0].Name != "local-6" {
-		t.Fatalf("later installed model selection = %+v, want local-6", selected)
-	}
-}
-
 func sharedClaudeDesktopMappings(model string) map[string]string {
 	mappings := make(map[string]string, proxy.MaxClaudeDesktopModels)
 	for _, route := range proxy.ClaudeDesktopRoutes() {
 		mappings[route.ID] = model
 	}
 	return mappings
-}
-
-func TestMapKnownClaudeDesktopModelsAllowsSharedModels(t *testing.T) {
-	selected, err := mapKnownClaudeDesktopModels(
-		proxy.DefaultClaudeDesktopModels(),
-		nil,
-		[]string{"qwen3:8b"},
-		sharedClaudeDesktopMappings("qwen3:8b"),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(selected) != proxy.MaxClaudeDesktopModels {
-		t.Fatalf("selected models = %+v", selected)
-	}
-	for _, model := range selected {
-		if model.OllamaModel != "qwen3:8b" {
-			t.Fatalf("selected model = %+v", model)
-		}
-	}
-	sparse, err := mapKnownClaudeDesktopModels(proxy.DefaultClaudeDesktopModels(), nil, nil, map[string]string{"claude-fable-5": "glm-5.2:cloud"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(sparse) != 1 || sparse[0].GatewayID() != "claude-fable-5" {
-		t.Fatalf("sparse mapping = %+v", sparse)
-	}
 }
 
 func TestClaudeDesktopDefaultsDoNotDependOnAccountPlan(t *testing.T) {
@@ -1034,28 +903,6 @@ func (f *fakeClaudeDesktopController) SetInstalledFromDesktopWithAutoMode(instal
 	return f.setErr
 }
 
-func TestSetClaudeDesktopConnectionForwardsRestartConfirmation(t *testing.T) {
-	previousInstalled := claudeDesktopInstalled
-	previousDesktop := claudeDesktop
-	claudeDesktopInstalled = func() bool { return true }
-	fake := &fakeClaudeDesktopController{configured: true, requireRestart: true}
-	claudeDesktop = fake
-	t.Cleanup(func() {
-		claudeDesktopInstalled = previousInstalled
-		claudeDesktop = previousDesktop
-	})
-
-	if err := setClaudeDesktopConnection(false, false); err == nil || !strings.Contains(err.Error(), "restart confirmation is required") {
-		t.Fatalf("unconfirmed connection change error = %v, want restart confirmation error", err)
-	}
-	if err := setClaudeDesktopConnection(false, true); err != nil {
-		t.Fatalf("confirmed connection change error = %v", err)
-	}
-	if !fake.restart {
-		t.Fatal("confirmed restart was not forwarded to the Claude controller")
-	}
-}
-
 func (f *fakeClaudeDesktopController) ApplyProfileChange(change func() error, restartConfirmed bool) error {
 	if f.running && !restartConfirmed {
 		return launch.ErrClaudeDesktopRestartConfirmationRequired
@@ -1122,138 +969,6 @@ func TestUpdateClaudeDesktopProfileDefersRepairWhileClaudeRuns(t *testing.T) {
 	}
 }
 
-func TestSetClaudeDesktopAutoModePersistsUntilConnection(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	previousDesktop := claudeDesktop
-	previousRunning := claudeDesktopRunning
-	fake := &fakeClaudeDesktopController{}
-	claudeDesktop = fake
-	claudeDesktopRunning = func() bool {
-		t.Fatal("disconnected preference change should not inspect the Claude process")
-		return false
-	}
-	t.Cleanup(func() {
-		claudeDesktop = previousDesktop
-		claudeDesktopRunning = previousRunning
-	})
-
-	if err := setClaudeDesktopAutoMode(false, true); err != nil {
-		t.Fatal(err)
-	}
-	enabled, err := launch.ClaudeDesktopAutoModeEnabled()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if enabled || fake.configureCalls != 0 {
-		t.Fatalf("enabled = %v, configure calls = %d, want saved preference without profile write", enabled, fake.configureCalls)
-	}
-}
-
-func TestSetClaudeDesktopAutoModeAvoidsUnnecessaryRestart(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	if err := launch.SaveClaudeDesktopAutoMode(true); err != nil {
-		t.Fatal(err)
-	}
-	previousAvailable := claudeAvailableModels
-	claudeAvailableModels = mergeClaudeDesktopCloudInventory(
-		proxy.ClaudeDesktopModelsFromRecommendations([]api.ModelRecommendation{{Model: "glm-5.2:cloud"}}),
-		proxy.ClaudeDesktopModelsFromCloudInventory([]string{"glm-5.2:cloud"}),
-	)
-	previousDesktop := claudeDesktop
-	previousRunning := claudeDesktopRunning
-	fake := &fakeClaudeDesktopController{configured: true, profileCurrent: true, autoMode: true}
-	claudeDesktop = fake
-	claudeDesktopRunning = func() bool {
-		t.Fatal("unchanged current preference should not inspect the Claude process")
-		return false
-	}
-	t.Cleanup(func() {
-		claudeAvailableModels = previousAvailable
-		claudeDesktop = previousDesktop
-		claudeDesktopRunning = previousRunning
-	})
-
-	if err := setClaudeDesktopAutoMode(true, true); err != nil {
-		t.Fatal(err)
-	}
-	if fake.configureCalls != 0 || fake.restart {
-		t.Fatalf("unchanged preference triggered profile lifecycle: %+v", fake)
-	}
-}
-
-func TestSetClaudeDesktopAutoModeRewritesProfileBeforeRestart(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	previousDesktop := claudeDesktop
-	previousRunning := claudeDesktopRunning
-	fake := &fakeClaudeDesktopController{configured: true, profileCurrent: true, running: true}
-	claudeDesktop = fake
-	claudeDesktopRunning = func() bool { return true }
-	t.Cleanup(func() {
-		claudeDesktop = previousDesktop
-		claudeDesktopRunning = previousRunning
-	})
-
-	if err := setClaudeDesktopAutoMode(false, true); err != nil {
-		t.Fatal(err)
-	}
-	if fake.configureCalls != 1 || !fake.profileCurrent || !fake.restart {
-		t.Fatalf("profile restart lifecycle = %+v, want one profile write followed by restart", fake)
-	}
-}
-
-func TestSetClaudeDesktopAutoModeCancelDoesNotSavePreference(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	if err := launch.SaveClaudeDesktopAutoMode(true); err != nil {
-		t.Fatal(err)
-	}
-	previousDesktop := claudeDesktop
-	fake := &fakeClaudeDesktopController{
-		configured: true, profileCurrent: true, running: true, autoMode: true,
-	}
-	claudeDesktop = fake
-	t.Cleanup(func() { claudeDesktop = previousDesktop })
-
-	err := setClaudeDesktopAutoMode(false, false)
-	if !errors.Is(err, launch.ErrClaudeDesktopRestartConfirmationRequired) {
-		t.Fatalf("error = %v, want restart confirmation", err)
-	}
-	enabled, loadErr := launch.ClaudeDesktopAutoModeEnabled()
-	if loadErr != nil {
-		t.Fatal(loadErr)
-	}
-	if !enabled || fake.configureCalls != 0 || fake.restart {
-		t.Fatalf("canceled Auto mode changed preference/profile: enabled=%v fake=%+v", enabled, fake)
-	}
-}
-
-func TestSetClaudeDesktopAutoModeKeepsDesiredPreferenceAfterProfileFailure(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	previousDesktop := claudeDesktop
-	previousRunning := claudeDesktopRunning
-	fake := &fakeClaudeDesktopController{configured: true, profileCurrent: true, configureErr: errors.New("profile write failed")}
-	claudeDesktop = fake
-	claudeDesktopRunning = func() bool { return false }
-	t.Cleanup(func() {
-		claudeDesktop = previousDesktop
-		claudeDesktopRunning = previousRunning
-	})
-
-	err := setClaudeDesktopAutoMode(false, true)
-	if err == nil || !strings.Contains(err.Error(), "profile write failed") {
-		t.Fatalf("setClaudeDesktopAutoMode error = %v, want profile write failure", err)
-	}
-	enabled, loadErr := launch.ClaudeDesktopAutoModeEnabled()
-	if loadErr != nil {
-		t.Fatal(loadErr)
-	}
-	if enabled {
-		t.Fatal("desired preference should remain disabled so reconciliation can retry")
-	}
-	if fake.profileCurrent {
-		t.Fatal("failed profile write should remain visibly out of date")
-	}
-}
-
 func TestClaudeDesktopAutoModeModelEligibility(t *testing.T) {
 	recommended := proxy.ClaudeDesktopModelsFromRecommendations([]api.ModelRecommendation{
 		{Model: "glm-5.2:cloud"},
@@ -1289,710 +1004,6 @@ func TestClaudeDesktopAutoModeModelEligibility(t *testing.T) {
 				t.Fatalf("claudeDesktopModelsSupportAutoMode() = %v, want %v", got, tt.want)
 			}
 		})
-	}
-}
-
-func TestSetClaudeDesktopAutoModeRejectsUnsupportedSelection(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	if err := launch.SaveClaudeDesktopAutoMode(false); err != nil {
-		t.Fatal(err)
-	}
-
-	previousAvailable := claudeAvailableModels
-	claudeAvailableModels = proxy.SelectClaudeDesktopModels(nil, []string{"qwen3:8b"})
-	t.Cleanup(func() { claudeAvailableModels = previousAvailable })
-
-	err := setClaudeDesktopAutoMode(true, true)
-	if err == nil || !strings.Contains(err.Error(), "cloud model available to your Ollama.com account") {
-		t.Fatalf("setClaudeDesktopAutoMode() error = %v", err)
-	}
-	enabled, loadErr := launch.ClaudeDesktopAutoModeEnabled()
-	if loadErr != nil {
-		t.Fatal(loadErr)
-	}
-	if enabled {
-		t.Fatal("rejected Auto mode change modified the saved preference")
-	}
-}
-
-func TestApplyClaudeDesktopMappingsPersistsSelection(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-
-	previousInstalled := claudeDesktopInstalled
-	previousAddr := claudeProxyListenAddr
-	previousDesktop := claudeDesktop
-	previousCloudResolver := claudeCloudModelsResolver
-	claudeDesktopInstalled = func() bool { return true }
-	claudeProxyListenAddr = "127.0.0.1:0"
-	fake := &fakeClaudeDesktopController{configured: true}
-	claudeDesktop = fake
-	claudeCloudModelsResolver = func(context.Context) ([]proxy.ClaudeDesktopModel, error) {
-		return proxy.ClaudeDesktopModelsFromCloudInventory([]string{"kimi-k3:cloud"}), nil
-	}
-	t.Cleanup(func() {
-		stopClaudeAppProxy()
-		claudeDesktopInstalled = previousInstalled
-		claudeProxyListenAddr = previousAddr
-		claudeDesktop = previousDesktop
-		claudeCloudModelsResolver = previousCloudResolver
-	})
-
-	if _, err := applyClaudeDesktopMappings(sharedClaudeDesktopMappings("kimi-k3:cloud"), true); err != nil {
-		t.Fatal(err)
-	}
-	if !fake.installed {
-		t.Fatal("expected the Claude profile to be installed")
-	}
-	if !fake.autoMode {
-		t.Fatal("expected the account cloud model to keep Auto mode enabled")
-	}
-	if got, want := launch.ClaudeDesktopModels(), []string{"kimi-k3:cloud", "kimi-k3:cloud", "kimi-k3:cloud", "kimi-k3:cloud", "kimi-k3:cloud"}; !slices.Equal(got, want) {
-		t.Fatalf("persisted models = %v, want Ollama routes %v", got, want)
-	}
-}
-
-func TestApplyClaudeDesktopMappingsRequiresLiveRestartConfirmation(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-
-	previousInstalled := claudeDesktopInstalled
-	previousDesktop := claudeDesktop
-	previousCloudResolver := claudeCloudModelsResolver
-	claudeProxyMu.Lock()
-	previousGateway := claudeAppProxy
-	claudeAppProxy = nil
-	claudeProxyMu.Unlock()
-	claudeDesktopInstalled = func() bool { return true }
-	fake := &fakeClaudeDesktopController{configured: true, running: true}
-	claudeDesktop = fake
-	claudeCloudModelsResolver = func(context.Context) ([]proxy.ClaudeDesktopModel, error) {
-		return proxy.ClaudeDesktopModelsFromCloudInventory([]string{"kimi-k3:cloud"}), nil
-	}
-	t.Cleanup(func() {
-		claudeDesktopInstalled = previousInstalled
-		claudeDesktop = previousDesktop
-		claudeCloudModelsResolver = previousCloudResolver
-		claudeProxyMu.Lock()
-		claudeAppProxy = previousGateway
-		claudeProxyMu.Unlock()
-	})
-
-	applied, err := applyClaudeDesktopMappings(sharedClaudeDesktopMappings("kimi-k3:cloud"), false)
-	if applied || !errors.Is(err, launch.ErrClaudeDesktopRestartConfirmationRequired) {
-		t.Fatalf("applied/error = %v/%v, want live restart confirmation", applied, err)
-	}
-	if len(launch.ClaudeDesktopModelMappings()) != 0 || fake.restart || fake.opened {
-		t.Fatalf("unconfirmed apply changed state: mappings=%v fake=%+v", launch.ClaudeDesktopModelMappings(), fake)
-	}
-}
-
-func TestApplyClaudeDesktopMappingsDoesNotRestartWithoutChanges(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	want := sharedClaudeDesktopMappings("kimi-k3:cloud")
-	if err := launch.SaveClaudeDesktopModelMappings(want); err != nil {
-		t.Fatal(err)
-	}
-
-	previousInstalled := claudeDesktopInstalled
-	previousDesktop := claudeDesktop
-	previousCloudResolver := claudeCloudModelsResolver
-	claudeDesktopInstalled = func() bool { return true }
-	fake := &fakeClaudeDesktopController{configured: true, running: true}
-	claudeDesktop = fake
-	claudeCloudModelsResolver = func(context.Context) ([]proxy.ClaudeDesktopModel, error) {
-		return proxy.ClaudeDesktopModelsFromCloudInventory([]string{"kimi-k3:cloud"}), nil
-	}
-	t.Cleanup(func() {
-		claudeDesktopInstalled = previousInstalled
-		claudeDesktop = previousDesktop
-		claudeCloudModelsResolver = previousCloudResolver
-	})
-
-	applied, err := applyClaudeDesktopMappings(want, false)
-	if err != nil || applied {
-		t.Fatalf("unchanged apply = %v/%v, want no-op", applied, err)
-	}
-	if fake.restart || fake.opened || fake.configureCalls != 0 {
-		t.Fatalf("unchanged mappings affected Claude: %+v", fake)
-	}
-}
-
-func TestApplyClaudeDesktopMappingsRollsBackWhenRestartFails(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	if err := launch.SaveClaudeDesktopModels([]string{"glm-5.2:cloud"}); err != nil {
-		t.Fatal(err)
-	}
-	models := proxy.SelectClaudeDesktopModels(proxy.DefaultClaudeDesktopModels(), []string{"glm-5.2:cloud"})
-	gateway, err := proxy.NewClaudeDesktop(proxy.ClaudeDesktopConfig{
-		ListenAddr: "127.0.0.1:0",
-		OllamaURL:  "http://127.0.0.1:11434",
-		Model:      models[0].OllamaModel,
-		Models:     models,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	previousInstalled := claudeDesktopInstalled
-	previousDesktop := claudeDesktop
-	claudeProxyMu.Lock()
-	previousGateway := claudeAppProxy
-	previousAvailable := claudeAvailableModels
-	previousSource := claudeModelSource
-	previousUpdated := claudeCatalogUpdated
-	claudeAppProxy = gateway
-	claudeAvailableModels = proxy.DefaultClaudeDesktopModels()
-	claudeModelSource = "endpoint"
-	claudeCatalogUpdated = claudeCatalogNow()
-	claudeProxyMu.Unlock()
-	claudeDesktopInstalled = func() bool { return true }
-	fake := &fakeClaudeDesktopController{configured: true, setErr: errors.New("restart failed")}
-	claudeDesktop = fake
-	t.Cleanup(func() {
-		claudeDesktopInstalled = previousInstalled
-		claudeDesktop = previousDesktop
-		claudeProxyMu.Lock()
-		claudeAppProxy = previousGateway
-		claudeAvailableModels = previousAvailable
-		claudeModelSource = previousSource
-		claudeCatalogUpdated = previousUpdated
-		claudeProxyMu.Unlock()
-	})
-
-	_, err = applyClaudeDesktopMappings(sharedClaudeDesktopMappings("kimi-k3:cloud"), true)
-	if err == nil || !strings.Contains(err.Error(), "restart failed") {
-		t.Fatalf("restart error = %v", err)
-	}
-	if got := launch.ClaudeDesktopModels(); !slices.Equal(got, []string{"glm-5.2:cloud"}) {
-		t.Fatalf("persisted models after failure = %v", got)
-	}
-	if !slices.Equal(fake.modelsAtSet, []string{"kimi-k3:cloud", "kimi-k3:cloud", "kimi-k3:cloud", "kimi-k3:cloud", "kimi-k3:cloud"}) {
-		t.Fatalf("models visible before restart = %v, want new selection", fake.modelsAtSet)
-	}
-	gotModels := gateway.Models()
-	if len(gotModels) != 1 || gotModels[0].OllamaModel != "glm-5.2:cloud" {
-		t.Fatalf("live gateway models after failure = %+v", gotModels)
-	}
-}
-
-func TestApplyClaudeDesktopMappingsStartsClaudeWhenStopped(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	if err := launch.SaveClaudeDesktopModels([]string{"glm-5.2:cloud"}); err != nil {
-		t.Fatal(err)
-	}
-	previousInstalled := claudeDesktopInstalled
-	previousDesktop := claudeDesktop
-	previousAddr := claudeProxyListenAddr
-	claudeProxyMu.Lock()
-	previousGateway := claudeAppProxy
-	previousAvailable := claudeAvailableModels
-	previousSource := claudeModelSource
-	previousUpdated := claudeCatalogUpdated
-	claudeAppProxy = nil
-	claudeAvailableModels = nil
-	claudeModelSource = ""
-	claudeCatalogUpdated = time.Time{}
-	claudeProxyMu.Unlock()
-	claudeDesktopInstalled = func() bool { return true }
-	claudeProxyListenAddr = "127.0.0.1:0"
-	fake := &fakeClaudeDesktopController{}
-	claudeDesktop = fake
-	t.Cleanup(func() {
-		stopClaudeAppProxy()
-		claudeDesktopInstalled = previousInstalled
-		claudeDesktop = previousDesktop
-		claudeProxyListenAddr = previousAddr
-		claudeProxyMu.Lock()
-		claudeAppProxy = previousGateway
-		claudeAvailableModels = previousAvailable
-		claudeModelSource = previousSource
-		claudeCatalogUpdated = previousUpdated
-		claudeProxyMu.Unlock()
-	})
-
-	_, err := applyClaudeDesktopMappings(sharedClaudeDesktopMappings("kimi-k3:cloud"), true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !fake.configured || !fake.installed || !fake.opened || fake.restart {
-		t.Fatalf("stopped Claude action = %+v, want configured and opened without restart", fake)
-	}
-	if got := launch.ClaudeDesktopModels(); !slices.Equal(got, []string{"kimi-k3:cloud", "kimi-k3:cloud", "kimi-k3:cloud", "kimi-k3:cloud", "kimi-k3:cloud"}) {
-		t.Fatalf("persisted models after open failure = %v", got)
-	}
-	claudeProxyMu.Lock()
-	gateway := claudeAppProxy
-	claudeProxyMu.Unlock()
-	if gateway == nil {
-		t.Fatal("starting Claude must start the gateway")
-	}
-}
-
-func TestResetClaudeDesktopMappingsDoesNotOpenStoppedClaude(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	previousStore := appStore
-	appStore = &store.Store{DBPath: filepath.Join(t.TempDir(), "db.sqlite")}
-	if err := markClaudeDesktopIntegrationUsed(); err != nil {
-		t.Fatal(err)
-	}
-	if err := launch.SaveClaudeDesktopModels([]string{"glm-5.2:cloud"}); err != nil {
-		t.Fatal(err)
-	}
-	previousInstalled := claudeDesktopInstalled
-	previousDesktop := claudeDesktop
-	previousAddr := claudeProxyListenAddr
-	previousLoader := claudeModelsLoader
-	previousAccess := claudeAccessStateResolver
-	previousLocal := claudeLocalModelsResolver
-	previousCloud := claudeCloudModelsResolver
-	claudeProxyMu.Lock()
-	previousGateway := claudeAppProxy
-	previousAvailable := claudeAvailableModels
-	previousSource := claudeModelSource
-	previousUpdated := claudeCatalogUpdated
-	claudeAppProxy = nil
-	claudeAvailableModels = nil
-	claudeModelSource = ""
-	claudeCatalogUpdated = time.Time{}
-	claudeProxyMu.Unlock()
-	claudeDesktopInstalled = func() bool { return true }
-	claudeProxyListenAddr = "127.0.0.1:0"
-	fake := &fakeClaudeDesktopController{configured: true}
-	claudeDesktop = fake
-	plan := "team"
-	claudeModelsLoader = func(context.Context) ([]proxy.ClaudeDesktopModel, string) {
-		return proxy.DefaultClaudeDesktopModels(), "endpoint"
-	}
-	claudeAccessStateResolver = func(context.Context) (proxy.ClaudeDesktopAccessState, error) {
-		return proxy.ClaudeDesktopAccessState{
-			Cloud:   proxy.ClaudeDesktopCloudOn,
-			Account: proxy.ClaudeDesktopAccountSignedIn,
-			Plan:    plan,
-		}, nil
-	}
-	claudeLocalModelsResolver = func(context.Context) ([]string, error) { return nil, nil }
-	claudeCloudModelsResolver = func(context.Context) ([]proxy.ClaudeDesktopModel, error) { return nil, nil }
-	t.Cleanup(func() {
-		stopClaudeAppProxy()
-		_ = appStore.Close()
-		appStore = previousStore
-		claudeDesktopInstalled = previousInstalled
-		claudeDesktop = previousDesktop
-		claudeProxyListenAddr = previousAddr
-		claudeModelsLoader = previousLoader
-		claudeAccessStateResolver = previousAccess
-		claudeLocalModelsResolver = previousLocal
-		claudeCloudModelsResolver = previousCloud
-		claudeProxyMu.Lock()
-		claudeAppProxy = previousGateway
-		claudeAvailableModels = previousAvailable
-		claudeModelSource = previousSource
-		claudeCatalogUpdated = previousUpdated
-		claudeProxyMu.Unlock()
-	})
-
-	defaultMappings := proxy.DefaultClaudeDesktopMappings()
-	applied, err := resetClaudeDesktopMappings(false)
-	if err != nil || !applied {
-		t.Fatalf("reset mappings = %v/%v, want persisted change", applied, err)
-	}
-	if !fake.configured || !fake.installed || fake.opened || fake.restart {
-		t.Fatalf("stopped Claude reset = %+v, want configured without open or restart", fake)
-	}
-	if got := launch.ClaudeDesktopModelMappings(); !maps.Equal(got, defaultMappings) {
-		t.Fatalf("persisted reset mappings = %v", got)
-	}
-
-	stopClaudeAppProxy()
-	fake.configured = false
-	fake.installed = false
-	fake.configureCalls = 0
-	plan = "free"
-	disconnectedMappings := proxy.DefaultClaudeDesktopMappings()
-	applied, err = resetClaudeDesktopMappings(false)
-	if err != nil || applied {
-		t.Fatalf("disconnected reset mappings = %v/%v, want unchanged defaults", applied, err)
-	}
-	if fake.configured || fake.installed || fake.opened || fake.restart || fake.configureCalls != 0 {
-		t.Fatalf("disconnected Claude reset = %+v, want no connection side effects", fake)
-	}
-	claudeProxyMu.Lock()
-	gateway := claudeAppProxy
-	claudeProxyMu.Unlock()
-	if gateway != nil {
-		t.Fatal("resetting disconnected Claude must not start the gateway")
-	}
-	if got := launch.ClaudeDesktopModelMappings(); !maps.Equal(got, disconnectedMappings) {
-		t.Fatalf("persisted disconnected reset mappings = %v", got)
-	}
-}
-
-func TestResetClaudeDesktopMappingsPreservesSavedMappingsForEmptyContract(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	saved := map[string]string{"claude-opus-5": "glm-5.2:cloud"}
-	if err := launch.SaveClaudeDesktopModelMappings(saved); err != nil {
-		t.Fatal(err)
-	}
-
-	previousStore := appStore
-	appStore = &store.Store{DBPath: filepath.Join(t.TempDir(), "db.sqlite")}
-	if err := markClaudeDesktopIntegrationUsed(); err != nil {
-		t.Fatal(err)
-	}
-	empty := api.ModelRecommendationMappings{}
-	models := claudeDesktopRecommendationModelsForTest(t, []api.ModelRecommendation{
-		{Model: "gemma4:31b-cloud", RequiredPlan: "free"},
-	}, &empty)
-	previousLoader := claudeModelsLoader
-	claudeModelsLoader = func(context.Context) ([]proxy.ClaudeDesktopModel, string) {
-		return models, "endpoint"
-	}
-	t.Cleanup(func() {
-		_ = appStore.Close()
-		appStore = previousStore
-		claudeModelsLoader = previousLoader
-	})
-
-	applied, err := resetClaudeDesktopMappings(false)
-	if err == nil || applied {
-		t.Fatalf("reset mappings = %v/%v, want authoritative empty-contract error", applied, err)
-	}
-	if got := launch.ClaudeDesktopModelMappings(); !maps.Equal(got, saved) {
-		t.Fatalf("persisted mappings = %v, want preserved %v", got, saved)
-	}
-}
-
-func TestResetClaudeDesktopMappingsSerializesDisconnectDuringCatalogRefresh(t *testing.T) {
-	testResetClaudeDesktopMappingsSerializesLifecycleChange(t, "disconnect", func() error {
-		return setClaudeDesktopConnection(false, false)
-	})
-}
-
-func TestResetClaudeDesktopMappingsSerializesShutdownDuringCatalogRefresh(t *testing.T) {
-	testResetClaudeDesktopMappingsSerializesLifecycleChange(t, "shutdown", func() error {
-		return restoreClaudeAppForTermination(context.Background(), false)
-	})
-}
-
-func testResetClaudeDesktopMappingsSerializesLifecycleChange(t *testing.T, name string, change func() error) {
-	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	previousMappings := sharedClaudeDesktopMappings("glm-5.2:cloud")
-	if err := launch.SaveClaudeDesktopModelMappings(previousMappings); err != nil {
-		t.Fatal(err)
-	}
-
-	previousStore := appStore
-	appStore = &store.Store{DBPath: filepath.Join(t.TempDir(), "db.sqlite")}
-	if err := markClaudeDesktopIntegrationUsed(); err != nil {
-		t.Fatal(err)
-	}
-
-	current := proxy.MapClaudeDesktopModels(proxy.DefaultClaudeDesktopModels(), previousMappings)
-	gateway, err := proxy.NewClaudeDesktop(proxy.ClaudeDesktopConfig{
-		ListenAddr: "127.0.0.1:0",
-		OllamaURL:  "http://127.0.0.1:11434",
-		Model:      current[0].OllamaModel,
-		Models:     current,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	previousInstalled := claudeDesktopInstalled
-	previousDesktop := claudeDesktop
-	previousLoader := claudeModelsLoader
-	previousAccess := claudeAccessStateResolver
-	previousLocal := claudeLocalModelsResolver
-	previousCloud := claudeCloudModelsResolver
-	claudeProxyMu.Lock()
-	previousGateway := claudeAppProxy
-	previousAvailable := claudeAvailableModels
-	previousSource := claudeModelSource
-	previousUpdated := claudeCatalogUpdated
-	claudeAppProxy = gateway
-	claudeAvailableModels = proxy.DefaultClaudeDesktopModels()
-	claudeModelSource = "endpoint"
-	claudeCatalogUpdated = claudeCatalogNow()
-	claudeProxyMu.Unlock()
-
-	claudeDesktopInstalled = func() bool { return true }
-	fake := &fakeClaudeDesktopController{configured: true, configureOnSet: true}
-	claudeDesktop = fake
-	refreshStarted := make(chan struct{})
-	releaseRefresh := make(chan struct{})
-	loaderCalls := 0
-	claudeModelsLoader = func(context.Context) ([]proxy.ClaudeDesktopModel, string) {
-		loaderCalls++
-		if loaderCalls == 2 {
-			close(refreshStarted)
-			<-releaseRefresh
-		}
-		return proxy.DefaultClaudeDesktopModels(), "endpoint"
-	}
-	claudeAccessStateResolver = func(context.Context) (proxy.ClaudeDesktopAccessState, error) {
-		return proxy.ClaudeDesktopAccessState{
-			Cloud:   proxy.ClaudeDesktopCloudOn,
-			Account: proxy.ClaudeDesktopAccountSignedIn,
-			Plan:    "team",
-		}, nil
-	}
-	claudeLocalModelsResolver = func(context.Context) ([]string, error) { return nil, nil }
-	claudeCloudModelsResolver = func(context.Context) ([]proxy.ClaudeDesktopModel, error) { return nil, nil }
-	t.Cleanup(func() {
-		stopClaudeAppProxy()
-		_ = appStore.Close()
-		appStore = previousStore
-		claudeDesktopInstalled = previousInstalled
-		claudeDesktop = previousDesktop
-		claudeModelsLoader = previousLoader
-		claudeAccessStateResolver = previousAccess
-		claudeLocalModelsResolver = previousLocal
-		claudeCloudModelsResolver = previousCloud
-		claudeProxyMu.Lock()
-		claudeAppProxy = previousGateway
-		claudeAvailableModels = previousAvailable
-		claudeModelSource = previousSource
-		claudeCatalogUpdated = previousUpdated
-		claudeProxyMu.Unlock()
-	})
-
-	type resetResult struct {
-		applied bool
-		err     error
-	}
-	resetDone := make(chan resetResult, 1)
-	go func() {
-		applied, err := resetClaudeDesktopMappings(false)
-		resetDone <- resetResult{applied: applied, err: err}
-	}()
-
-	select {
-	case <-refreshStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("reset did not pause during the forced catalog refresh")
-	}
-
-	changeStarted := make(chan struct{})
-	changeDone := make(chan error, 1)
-	go func() {
-		close(changeStarted)
-		changeDone <- change()
-	}()
-	<-changeStarted
-
-	completedEarly := false
-	select {
-	case <-changeDone:
-		completedEarly = true
-	case <-time.After(50 * time.Millisecond):
-	}
-	close(releaseRefresh)
-
-	var reset resetResult
-	select {
-	case reset = <-resetDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("reset did not finish after the catalog refresh resumed")
-	}
-	if reset.err != nil || !reset.applied {
-		t.Fatalf("reset mappings = %v/%v, want a persisted reset", reset.applied, reset.err)
-	}
-	if completedEarly {
-		t.Fatalf("%s completed while reset still owned the Claude profile lifecycle", name)
-	}
-	select {
-	case err := <-changeDone:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("%s did not finish after reset released the lifecycle", name)
-	}
-
-	if fake.configured || fake.installed {
-		t.Fatalf("Claude was reconnected after %s: %+v", name, fake)
-	}
-	if name == "shutdown" && fake.restoreCalls != 1 {
-		t.Fatalf("shutdown restores = %d, want 1", fake.restoreCalls)
-	}
-	claudeProxyMu.Lock()
-	activeGateway := claudeAppProxy
-	claudeProxyMu.Unlock()
-	if activeGateway != nil {
-		t.Fatalf("Claude gateway remained active after %s", name)
-	}
-}
-
-func TestApplyClaudeDesktopMappingsKeepsCommittedMappingsWhenOpenFails(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	previousInstalled := claudeDesktopInstalled
-	previousDesktop := claudeDesktop
-	previousAddr := claudeProxyListenAddr
-	previousCloudResolver := claudeCloudModelsResolver
-	claudeProxyMu.Lock()
-	previousGateway := claudeAppProxy
-	claudeAppProxy = nil
-	claudeProxyMu.Unlock()
-	claudeDesktopInstalled = func() bool { return true }
-	claudeProxyListenAddr = "127.0.0.1:0"
-	fake := &fakeClaudeDesktopController{openErr: errors.New("launch failed")}
-	claudeDesktop = fake
-	claudeCloudModelsResolver = func(context.Context) ([]proxy.ClaudeDesktopModel, error) {
-		return proxy.ClaudeDesktopModelsFromCloudInventory([]string{"kimi-k3:cloud"}), nil
-	}
-	t.Cleanup(func() {
-		stopClaudeAppProxy()
-		claudeDesktopInstalled = previousInstalled
-		claudeDesktop = previousDesktop
-		claudeProxyListenAddr = previousAddr
-		claudeCloudModelsResolver = previousCloudResolver
-		claudeProxyMu.Lock()
-		claudeAppProxy = previousGateway
-		claudeProxyMu.Unlock()
-	})
-
-	applied, err := applyClaudeDesktopMappings(sharedClaudeDesktopMappings("kimi-k3:cloud"), false)
-	if !applied || err == nil || !strings.Contains(err.Error(), "were saved") {
-		t.Fatalf("open failure = %v/%v, want committed mappings and launch error", applied, err)
-	}
-	if got := launch.ClaudeDesktopModelMappings(); !maps.Equal(got, sharedClaudeDesktopMappings("kimi-k3:cloud")) {
-		t.Fatalf("saved mappings after open failure = %v", got)
-	}
-}
-
-func TestApplyClaudeDesktopMappingsRejectsUnknownRoute(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-
-	previousInstalled := claudeDesktopInstalled
-	previousDesktop := claudeDesktop
-	claudeDesktopInstalled = func() bool { return true }
-	fake := &fakeClaudeDesktopController{configured: true}
-	claudeDesktop = fake
-	t.Cleanup(func() {
-		claudeDesktopInstalled = previousInstalled
-		claudeDesktop = previousDesktop
-	})
-
-	_, err := applyClaudeDesktopMappings(map[string]string{
-		"not-a-claude-route": "glm-5.2:cloud",
-	}, true)
-	if err == nil || !strings.Contains(err.Error(), "unknown Claude Desktop route") {
-		t.Fatalf("error = %v, want an unknown route message", err)
-	}
-	if fake.installed {
-		t.Fatal("the Claude profile must not change when the selection exceeds the model limit")
-	}
-}
-
-func TestApplyClaudeDesktopMappingsRejectsEmptyMapping(t *testing.T) {
-	previousInstalled := claudeDesktopInstalled
-	claudeDesktopInstalled = func() bool { return true }
-	t.Cleanup(func() { claudeDesktopInstalled = previousInstalled })
-
-	_, err := applyClaudeDesktopMappings(nil, true)
-	if err == nil || !strings.Contains(err.Error(), "at least one Claude Desktop route") {
-		t.Fatalf("error = %v, want an empty mapping message", err)
-	}
-}
-
-func TestClaudeDesktopIntegrationHistoryPersists(t *testing.T) {
-	previousStore := appStore
-	appStore = &store.Store{DBPath: filepath.Join(t.TempDir(), "db.sqlite")}
-	t.Cleanup(func() {
-		_ = appStore.Close()
-		appStore = previousStore
-	})
-
-	if hasUsedClaudeDesktopIntegration() {
-		t.Fatal("expected no Claude Desktop integration history initially")
-	}
-	if err := markClaudeDesktopIntegrationUsed(); err != nil {
-		t.Fatal(err)
-	}
-	if !hasUsedClaudeDesktopIntegration() {
-		t.Fatal("expected Claude Desktop integration history after marking it used")
-	}
-}
-
-func TestPrepareClaudeDesktopConnectionPreservesFirstUseIntro(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("OLLAMA_HOST", "127.0.0.1:11434")
-	if err := launch.SaveClaudeDesktopModels([]string{"qwen3:8b"}); err != nil {
-		t.Fatal(err)
-	}
-
-	previousStore := appStore
-	previousInstalled := claudeDesktopInstalled
-	previousDesktop := claudeDesktop
-	previousAddr := claudeProxyListenAddr
-	previousLoader := claudeModelsLoader
-	previousAccess := claudeAccessStateResolver
-	previousLocal := claudeLocalModelsResolver
-	claudeProxyMu.Lock()
-	previousGateway := claudeAppProxy
-	previousAvailable := claudeAvailableModels
-	previousSource := claudeModelSource
-	previousUpdated := claudeCatalogUpdated
-	claudeAppProxy = nil
-	claudeProxyMu.Unlock()
-
-	appStore = &store.Store{DBPath: filepath.Join(t.TempDir(), "db.sqlite")}
-	claudeDesktopInstalled = func() bool { return true }
-	claudeDesktop = &fakeClaudeDesktopController{}
-	claudeProxyListenAddr = "127.0.0.1:0"
-	claudeModelsLoader = func(context.Context) ([]proxy.ClaudeDesktopModel, string) {
-		t.Fatal("first-use preparation loaded model recommendations")
-		return nil, ""
-	}
-	claudeAccessStateResolver = func(context.Context) (proxy.ClaudeDesktopAccessState, error) {
-		t.Fatal("first-use preparation resolved cloud access")
-		return proxy.ClaudeDesktopAccessState{}, nil
-	}
-	localCalls := 0
-	claudeLocalModelsResolver = func(context.Context) ([]string, error) {
-		localCalls++
-		return []string{"qwen3:8b"}, nil
-	}
-	t.Cleanup(func() {
-		stopClaudeAppProxy()
-		_ = appStore.Close()
-		appStore = previousStore
-		claudeDesktopInstalled = previousInstalled
-		claudeDesktop = previousDesktop
-		claudeProxyListenAddr = previousAddr
-		claudeModelsLoader = previousLoader
-		claudeAccessStateResolver = previousAccess
-		claudeLocalModelsResolver = previousLocal
-		claudeProxyMu.Lock()
-		claudeAppProxy = previousGateway
-		claudeAvailableModels = previousAvailable
-		claudeModelSource = previousSource
-		claudeCatalogUpdated = previousUpdated
-		clearClaudeProxyFailure()
-		claudeProxyMu.Unlock()
-	})
-
-	if err := prepareClaudeDesktopConnection(); err != nil {
-		t.Fatal(err)
-	}
-	preparationLocalCalls := localCalls
-	prepared := getClaudeDesktopConnectionSummary()
-	if !prepared.Configured || !prepared.Connected || prepared.Used {
-		t.Fatalf("prepared status = %+v, want connected with first-use intro still eligible", prepared)
-	}
-	if localCalls != preparationLocalCalls {
-		t.Fatalf("local model lookups after status = %d, want %d", localCalls, preparationLocalCalls)
-	}
-
-	if err := setClaudeDesktopConnection(true, false); err != nil {
-		t.Fatal(err)
-	}
-	continued := getClaudeDesktopConnectionSummary()
-	if !continued.Used {
-		t.Fatalf("continued status = %+v, want integration marked used", continued)
-	}
-	if localCalls != preparationLocalCalls {
-		t.Fatalf("local model lookups after Continue = %d, want %d", localCalls, preparationLocalCalls)
 	}
 }
 
@@ -2151,7 +1162,7 @@ func TestValidateClaudeDesktopModels(t *testing.T) {
 			models:         pro,
 			state:          proxy.ClaudeDesktopAccessState{Cloud: proxy.ClaudeDesktopCloudOn, Account: proxy.ClaudeDesktopAccountSignedIn, Plan: "free"},
 			inventoryKnown: true,
-			wantError:      "Select another model in Settings",
+			wantError:      "Choose another model with --model",
 		},
 		{
 			name:           "local model missing",
@@ -2167,7 +1178,7 @@ func TestValidateClaudeDesktopModels(t *testing.T) {
 		{
 			name:           "empty selection",
 			inventoryKnown: true,
-			wantError:      "Choose at least one model",
+			wantError:      "Choose a model with --model",
 		},
 	}
 
@@ -2226,176 +1237,6 @@ func TestEnsureClaudeDesktopModelsAvailableRetriesStartupRace(t *testing.T) {
 	}
 }
 
-func TestResolveClaudeDesktopDefaultMappingsUsesContractWithoutAccountLookup(t *testing.T) {
-	previousLoader := claudeModelsLoader
-	previousAccess := claudeAccessStateResolver
-	t.Cleanup(func() {
-		claudeModelsLoader = previousLoader
-		claudeAccessStateResolver = previousAccess
-	})
-
-	tests := []struct {
-		name         string
-		catalog      func(*testing.T) []proxy.ClaudeDesktopModel
-		wantDefaults map[string]string
-	}{
-		{
-			name:         "omitted contract uses safe fallback",
-			catalog:      func(*testing.T) []proxy.ClaudeDesktopModel { return proxy.DefaultClaudeDesktopModels() },
-			wantDefaults: proxy.DefaultClaudeDesktopMappings(),
-		},
-		{
-			name: "present contract supplies defaults",
-			catalog: func(t *testing.T) []proxy.ClaudeDesktopModel {
-				mappings := api.ModelRecommendationMappings{
-					"claude-sonnet-5": {Model: "glm-5.3-flash:cloud", RequiredPlan: "pro"},
-				}
-				return claudeDesktopRecommendationModelsForTest(t, []api.ModelRecommendation{
-					{Model: "glm-5.3-flash:cloud", RequiredPlan: "pro"},
-				}, &mappings)
-			},
-			wantDefaults: map[string]string{"claude-sonnet-5": "glm-5.3-flash:cloud"},
-		},
-		{
-			name: "present empty contract has no defaults",
-			catalog: func(t *testing.T) []proxy.ClaudeDesktopModel {
-				mappings := api.ModelRecommendationMappings{}
-				return claudeDesktopRecommendationModelsForTest(t, []api.ModelRecommendation{
-					{Model: "gemma4:31b-cloud", RequiredPlan: "free"},
-				}, &mappings)
-			},
-		},
-		{
-			name: "missing fallback target has no defaults",
-			catalog: func(t *testing.T) []proxy.ClaudeDesktopModel {
-				return claudeDesktopRecommendationModelsForTest(t, []api.ModelRecommendation{
-					{Model: "glm-5.3-flash:cloud", RequiredPlan: "pro"},
-				}, nil)
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			claudeModelsLoader = func(context.Context) ([]proxy.ClaudeDesktopModel, string) {
-				return tt.catalog(t), "endpoint"
-			}
-			accessCalls := 0
-			claudeAccessStateResolver = func(context.Context) (proxy.ClaudeDesktopAccessState, error) {
-				accessCalls++
-				return proxy.ClaudeDesktopAccessState{}, errors.New("account lookup must not run")
-			}
-
-			gotDefaults, err := resolveClaudeDesktopDefaultMappings(context.Background())
-			if tt.wantDefaults == nil {
-				if err == nil {
-					t.Fatalf("reset defaults = %v, want an error", gotDefaults)
-				}
-				if accessCalls != 0 {
-					t.Fatalf("account lookups = %d, want 0", accessCalls)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !maps.Equal(gotDefaults, tt.wantDefaults) {
-				t.Fatalf("reset defaults = %v, want %v", gotDefaults, tt.wantDefaults)
-			}
-			if accessCalls != 0 {
-				t.Fatalf("account lookups = %d, want 0", accessCalls)
-			}
-		})
-	}
-}
-
-func TestSetClaudeGatewayInstalledRejectsEmptyUsableCatalog(t *testing.T) {
-	tests := []struct {
-		name      string
-		state     proxy.ClaudeDesktopAccessState
-		selection []string
-		wantError string
-	}{
-		{
-			name: "signed out",
-			state: proxy.ClaudeDesktopAccessState{
-				Cloud:   proxy.ClaudeDesktopCloudOn,
-				Account: proxy.ClaudeDesktopAccountSignedOut,
-			},
-			wantError: "Sign in to Ollama",
-		},
-		{
-			name:      "OLLAMA_NO_CLOUD or Cloud setting disabled",
-			state:     proxy.ClaudeDesktopAccessState{Cloud: proxy.ClaudeDesktopCloudOff},
-			wantError: "Cloud models are off",
-		},
-		{
-			name: "free account with only Pro selected",
-			state: proxy.ClaudeDesktopAccessState{
-				Cloud:   proxy.ClaudeDesktopCloudOn,
-				Account: proxy.ClaudeDesktopAccountSignedIn,
-				Plan:    "free",
-			},
-			selection: []string{"glm-5.2:cloud"},
-			wantError: "Select another model in Settings",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			previousStore := appStore
-			appStore = &store.Store{DBPath: filepath.Join(t.TempDir(), "db.sqlite")}
-			if len(tt.selection) > 0 {
-				if err := launch.SaveClaudeDesktopModels(tt.selection); err != nil {
-					t.Fatal(err)
-				}
-			}
-
-			previousInstalled := claudeDesktopInstalled
-			previousAddr := claudeProxyListenAddr
-			previousDesktop := claudeDesktop
-			previousAccessResolver := claudeAccessStateResolver
-			previousLocalResolver := claudeLocalModelsResolver
-			claudeDesktopInstalled = func() bool { return true }
-			claudeProxyListenAddr = "127.0.0.1:0"
-			fake := &fakeClaudeDesktopController{}
-			claudeDesktop = fake
-			claudeAccessStateResolver = func(context.Context) (proxy.ClaudeDesktopAccessState, error) {
-				return tt.state, nil
-			}
-			claudeLocalModelsResolver = func(context.Context) ([]string, error) { return nil, nil }
-			t.Cleanup(func() {
-				stopClaudeAppProxy()
-				_ = appStore.Close()
-				appStore = previousStore
-				claudeDesktopInstalled = previousInstalled
-				claudeProxyListenAddr = previousAddr
-				claudeDesktop = previousDesktop
-				claudeAccessStateResolver = previousAccessResolver
-				claudeLocalModelsResolver = previousLocalResolver
-				claudeProxyMu.Lock()
-				clearClaudeProxyFailure()
-				claudeProxyMu.Unlock()
-			})
-
-			err := setClaudeGatewayInstalled(true, false)
-			if err == nil || !strings.Contains(err.Error(), tt.wantError) {
-				t.Fatalf("setClaudeGatewayInstalled() error = %v, want %q", err, tt.wantError)
-			}
-			if fake.installed {
-				t.Fatal("Claude profile changed without a usable model")
-			}
-			if claudeAppProxy != nil {
-				t.Fatal("Claude gateway started without a usable model")
-			}
-			if !hasUsedClaudeDesktopIntegration() {
-				t.Fatal("failed enable did not expose Claude recovery settings")
-			}
-		})
-	}
-}
-
 func TestClaudeLocalModels(t *testing.T) {
 	models, err := claudeLocalModels(context.Background(), func(context.Context) (*api.ListResponse, error) {
 		return &api.ListResponse{Models: []api.ListModelResponse{
@@ -2430,314 +1271,6 @@ func TestClaudeLocalModels(t *testing.T) {
 		return nil, wantErr
 	}); !errors.Is(err, wantErr) {
 		t.Fatalf("claudeLocalModels error = %v, want %v", err, wantErr)
-	}
-}
-
-func TestClaudeGatewayStartupWithLocalSelectionSkipsCloudLookupsButSettingsLoadsCatalog(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("OLLAMA_HOST", "127.0.0.1:11434")
-	if err := launch.SaveClaudeDesktopModels([]string{"qwen3:8b"}); err != nil {
-		t.Fatal(err)
-	}
-	previousInstalled := claudeDesktopInstalled
-	previousStore := appStore
-	appStore = &store.Store{DBPath: filepath.Join(t.TempDir(), "db.sqlite")}
-	if err := markClaudeDesktopIntegrationUsed(); err != nil {
-		t.Fatal(err)
-	}
-	previousAddr := claudeProxyListenAddr
-	previousLoader := claudeModelsLoader
-	previousAccess := claudeAccessStateResolver
-	previousLocal := claudeLocalModelsResolver
-	claudeProxyMu.Lock()
-	previousGateway := claudeAppProxy
-	previousAvailable := claudeAvailableModels
-	previousSource := claudeModelSource
-	previousUpdated := claudeCatalogUpdated
-	claudeAppProxy = nil
-	claudeProxyMu.Unlock()
-	claudeDesktopInstalled = func() bool { return true }
-	claudeProxyListenAddr = "127.0.0.1:0"
-	loaderCalls := 0
-	accessCalls := 0
-	claudeModelsLoader = func(context.Context) ([]proxy.ClaudeDesktopModel, string) {
-		loaderCalls++
-		return proxy.DefaultClaudeDesktopModels(), "fallback"
-	}
-	claudeAccessStateResolver = func(context.Context) (proxy.ClaudeDesktopAccessState, error) {
-		accessCalls++
-		return proxy.ClaudeDesktopAccessState{
-			Cloud:   proxy.ClaudeDesktopCloudOn,
-			Account: proxy.ClaudeDesktopAccountSignedIn,
-			Plan:    "pro",
-		}, nil
-	}
-	claudeLocalModelsResolver = func(context.Context) ([]string, error) {
-		return []string{"qwen3:8b"}, nil
-	}
-	t.Cleanup(func() {
-		stopClaudeAppProxy()
-		_ = appStore.Close()
-		appStore = previousStore
-		claudeDesktopInstalled = previousInstalled
-		claudeProxyListenAddr = previousAddr
-		claudeModelsLoader = previousLoader
-		claudeAccessStateResolver = previousAccess
-		claudeLocalModelsResolver = previousLocal
-		claudeProxyMu.Lock()
-		claudeAppProxy = previousGateway
-		claudeAvailableModels = previousAvailable
-		claudeModelSource = previousSource
-		claudeCatalogUpdated = previousUpdated
-		claudeProxyMu.Unlock()
-	})
-
-	if err := startClaudeAppProxy(); err != nil {
-		t.Fatal(err)
-	}
-	if loaderCalls != 0 || accessCalls != 0 {
-		t.Fatalf("cloud startup calls = recommendations:%d access:%d, want zero", loaderCalls, accessCalls)
-	}
-	status := getClaudeDesktopConnectionStatus()
-	var foundCloud, foundSelectedLocal bool
-	for _, model := range status.Models {
-		if model.Cloud {
-			foundCloud = true
-		}
-		if model.Name == "qwen3:8b" && model.Selected {
-			foundSelectedLocal = true
-		}
-	}
-	if !foundCloud || !foundSelectedLocal {
-		t.Fatalf("Settings models = %+v, want cloud choices and selected qwen3:8b", status.Models)
-	}
-	if len(status.Mappings) != proxy.MaxClaudeDesktopModels || status.Mappings[0].RouteID != "claude-fable-5" || status.Mappings[0].Model != "qwen3:8b" {
-		t.Fatalf("local status mappings = %+v", status.Mappings)
-	}
-	for _, mapping := range status.Mappings[1:] {
-		if mapping.Model != "" {
-			t.Fatalf("unassigned route = %+v, want no model", mapping)
-		}
-	}
-	if loaderCalls != 1 || accessCalls != 2 {
-		t.Fatalf("Settings catalog calls = recommendations:%d access:%d, want recommendations:1 access:2", loaderCalls, accessCalls)
-	}
-	claudeProxyMu.Lock()
-	models := claudeAppProxy.Models()
-	claudeProxyMu.Unlock()
-	if len(models) != 1 || models[0].OllamaModel != "qwen3:8b" {
-		t.Fatalf("startup models = %+v", models)
-	}
-}
-
-func TestClaudeDesktopConnectionStatusPrefersActiveGatewayMappings(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	previousStore := appStore
-	appStore = &store.Store{DBPath: filepath.Join(t.TempDir(), "db.sqlite")}
-	if err := markClaudeDesktopIntegrationUsed(); err != nil {
-		t.Fatal(err)
-	}
-
-	activeCatalog := proxy.ClaudeDesktopModelsFromRecommendations([]api.ModelRecommendation{
-		{Model: "glm-5.3-flash:cloud", RequiredPlan: "pro"},
-		{Model: "gemma4:31b-cloud", RequiredPlan: "free"},
-	})
-	activeModels := proxy.MapClaudeDesktopModels(activeCatalog, map[string]string{
-		"claude-sonnet-5": "glm-5.3-flash:cloud",
-	})
-	gateway, err := proxy.NewClaudeDesktop(proxy.ClaudeDesktopConfig{
-		ListenAddr: "127.0.0.1:0",
-		OllamaURL:  "http://127.0.0.1:11434",
-		Model:      activeModels[0].OllamaModel,
-		Models:     activeModels,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	previousLoader := claudeModelsLoader
-	previousAccess := claudeAccessStateResolver
-	previousLocal := claudeLocalModelsResolver
-	previousCloud := claudeCloudModelsResolver
-	claudeProxyMu.Lock()
-	previousGateway := claudeAppProxy
-	previousAvailable := claudeAvailableModels
-	previousSource := claudeModelSource
-	previousUpdated := claudeCatalogUpdated
-	claudeAppProxy = gateway
-	claudeAvailableModels = activeCatalog
-	claudeModelSource = "endpoint"
-	claudeCatalogUpdated = time.Time{}
-	claudeProxyMu.Unlock()
-	claudeModelsLoader = func(context.Context) ([]proxy.ClaudeDesktopModel, string) {
-		return fallbackClaudeDesktopModels(), "fallback"
-	}
-	claudeAccessStateResolver = func(context.Context) (proxy.ClaudeDesktopAccessState, error) {
-		return proxy.ClaudeDesktopAccessState{
-			Cloud:   proxy.ClaudeDesktopCloudOn,
-			Account: proxy.ClaudeDesktopAccountSignedIn,
-			Plan:    "pro",
-		}, nil
-	}
-	claudeLocalModelsResolver = func(context.Context) ([]string, error) { return nil, nil }
-	claudeCloudModelsResolver = func(context.Context) ([]proxy.ClaudeDesktopModel, error) {
-		return proxy.ClaudeDesktopModelsFromCloudInventory([]string{"glm-5.3-flash:cloud", "gemma4:31b-cloud"}), nil
-	}
-	t.Cleanup(func() {
-		_ = gateway.Close(context.Background())
-		_ = appStore.Close()
-		appStore = previousStore
-		claudeModelsLoader = previousLoader
-		claudeAccessStateResolver = previousAccess
-		claudeLocalModelsResolver = previousLocal
-		claudeCloudModelsResolver = previousCloud
-		claudeProxyMu.Lock()
-		claudeAppProxy = previousGateway
-		claudeAvailableModels = previousAvailable
-		claudeModelSource = previousSource
-		claudeCatalogUpdated = previousUpdated
-		claudeProxyMu.Unlock()
-	})
-
-	status := getClaudeDesktopConnectionStatus()
-	if got := proxy.ClaudeDesktopMappings(gateway.Models())["claude-sonnet-5"]; got != "glm-5.3-flash:cloud" {
-		t.Fatalf("active gateway Sonnet mapping = %q", got)
-	}
-	for _, mapping := range status.Mappings {
-		if mapping.RouteID == "claude-sonnet-5" {
-			if mapping.Model != "glm-5.3-flash:cloud" {
-				t.Fatalf("status Sonnet mapping = %q, want active gateway mapping", mapping.Model)
-			}
-			return
-		}
-	}
-	t.Fatal("status omitted Sonnet mapping")
-}
-
-func TestClaudeGatewayLocalSelectionCatalogPolicy(t *testing.T) {
-	tests := []struct {
-		name               string
-		access             proxy.ClaudeDesktopAccessState
-		accessErr          error
-		recommendations    []proxy.ClaudeDesktopModel
-		wantLoaderCalls    int
-		wantSettingsModels []string
-	}{
-		{
-			name: "cloud off stays local",
-			access: proxy.ClaudeDesktopAccessState{
-				Cloud: proxy.ClaudeDesktopCloudOff,
-			},
-			wantSettingsModels: []string{"qwen3:8b"},
-		},
-		{
-			name:               "unknown cloud policy stays local",
-			accessErr:          errors.New("offline"),
-			wantSettingsModels: []string{"qwen3:8b"},
-		},
-		{
-			name: "cloud on restores recommendations",
-			access: proxy.ClaudeDesktopAccessState{
-				Cloud:   proxy.ClaudeDesktopCloudOn,
-				Account: proxy.ClaudeDesktopAccountSignedIn,
-				Plan:    "pro",
-			},
-			recommendations: proxy.ClaudeDesktopModelsFromRecommendations([]api.ModelRecommendation{{
-				Model:        "glm-5.2:cloud",
-				RequiredPlan: "pro",
-			}}),
-			wantLoaderCalls:    1,
-			wantSettingsModels: []string{"glm-5.2:cloud", "qwen3:8b"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("OLLAMA_HOST", "127.0.0.1:11434")
-			if err := launch.SaveClaudeDesktopModels([]string{"qwen3:8b"}); err != nil {
-				t.Fatal(err)
-			}
-			previousInstalled := claudeDesktopInstalled
-			previousStore := appStore
-			appStore = &store.Store{DBPath: filepath.Join(t.TempDir(), "db.sqlite")}
-			if err := markClaudeDesktopIntegrationUsed(); err != nil {
-				t.Fatal(err)
-			}
-			previousAddr := claudeProxyListenAddr
-			previousLoader := claudeModelsLoader
-			previousAccess := claudeAccessStateResolver
-			previousLocal := claudeLocalModelsResolver
-			claudeProxyMu.Lock()
-			previousGateway := claudeAppProxy
-			previousAvailable := claudeAvailableModels
-			previousSource := claudeModelSource
-			previousUpdated := claudeCatalogUpdated
-			claudeAppProxy = nil
-			claudeAvailableModels = nil
-			claudeModelSource = ""
-			claudeCatalogUpdated = time.Time{}
-			claudeProxyMu.Unlock()
-			claudeDesktopInstalled = func() bool { return true }
-			claudeProxyListenAddr = "127.0.0.1:0"
-			loaderCalls := 0
-			accessCalls := 0
-			claudeModelsLoader = func(context.Context) ([]proxy.ClaudeDesktopModel, string) {
-				loaderCalls++
-				return tt.recommendations, "endpoint"
-			}
-			claudeAccessStateResolver = func(context.Context) (proxy.ClaudeDesktopAccessState, error) {
-				accessCalls++
-				return tt.access, tt.accessErr
-			}
-			claudeLocalModelsResolver = func(context.Context) ([]string, error) {
-				return []string{"qwen3:8b"}, nil
-			}
-			t.Cleanup(func() {
-				stopClaudeAppProxy()
-				_ = appStore.Close()
-				appStore = previousStore
-				claudeDesktopInstalled = previousInstalled
-				claudeProxyListenAddr = previousAddr
-				claudeModelsLoader = previousLoader
-				claudeAccessStateResolver = previousAccess
-				claudeLocalModelsResolver = previousLocal
-				claudeProxyMu.Lock()
-				claudeAppProxy = previousGateway
-				claudeAvailableModels = previousAvailable
-				claudeModelSource = previousSource
-				claudeCatalogUpdated = previousUpdated
-				claudeProxyMu.Unlock()
-			})
-
-			if err := startClaudeAppProxy(); err != nil {
-				t.Fatal(err)
-			}
-			if loaderCalls != 0 || accessCalls != 0 {
-				t.Fatalf("cloud startup calls = recommendations:%d access:%d, want zero", loaderCalls, accessCalls)
-			}
-			status := getClaudeDesktopConnectionStatus()
-			gotSettingsModels := make([]string, len(status.Models))
-			for i, model := range status.Models {
-				gotSettingsModels[i] = model.Name
-			}
-			if !slices.Equal(gotSettingsModels, tt.wantSettingsModels) {
-				t.Fatalf("Settings models = %v, want %v", gotSettingsModels, tt.wantSettingsModels)
-			}
-			wantAccessCalls := 1
-			if tt.accessErr == nil && tt.access.Cloud == proxy.ClaudeDesktopCloudOn {
-				wantAccessCalls++
-			}
-			if loaderCalls != tt.wantLoaderCalls || accessCalls != wantAccessCalls {
-				t.Fatalf("cloud status calls = recommendations:%d access:%d, want recommendations:%d access:%d", loaderCalls, accessCalls, tt.wantLoaderCalls, wantAccessCalls)
-			}
-			claudeProxyMu.Lock()
-			models := claudeAppProxy.Models()
-			claudeProxyMu.Unlock()
-			if len(models) != 1 || models[0].OllamaModel != "qwen3:8b" {
-				t.Fatalf("active gateway models = %+v, want local selection unchanged", models)
-			}
-		})
 	}
 }
 
@@ -3008,79 +1541,202 @@ func TestDarwinAppProcessRunningReportsExitedProcess(t *testing.T) {
 	}
 }
 
-func TestSetClaudeGatewayInstalledRejectsMissingClaude(t *testing.T) {
-	previousInstalled := claudeDesktopInstalled
-	claudeDesktopInstalled = func() bool { return false }
+func setClaudeProxyRetry(t *testing.T, wait, poll time.Duration) {
+	t.Helper()
+	previousWait := claudeProxyRetryWait
+	previousPoll := claudeProxyRetryPoll
+	claudeProxyRetryWait = wait
+	claudeProxyRetryPoll = poll
 	t.Cleanup(func() {
-		claudeDesktopInstalled = previousInstalled
+		claudeProxyRetryWait = previousWait
+		claudeProxyRetryPoll = previousPoll
+	})
+}
+
+func TestClaudeEndpointRequestsAreNotSentUnsigned(t *testing.T) {
+	previousSigner := signOllamaData
+	signOllamaData = func(context.Context, []byte) (string, error) {
+		return "", errors.New("signing unavailable")
+	}
+	t.Cleanup(func() {
+		signOllamaData = previousSigner
 	})
 
-	err := setClaudeGatewayInstalled(true, false)
-	if err == nil || !strings.Contains(err.Error(), "not installed") {
-		t.Fatalf("setClaudeGatewayInstalled error = %v, want missing Claude error", err)
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		called = true
+	}))
+	defer server.Close()
+	previousClient := claudeRecommendationsClient
+	previousEndpoint := claudeRecommendationsEndpoint
+	claudeRecommendationsClient = server.Client()
+	claudeRecommendationsEndpoint = func() string {
+		return server.URL + "/api/experimental/model-recommendations?app=claude-desktop"
 	}
-	if claudeAppProxy != nil {
-		t.Fatal("Claude gateway started without Claude Desktop installed")
+	t.Cleanup(func() {
+		claudeRecommendationsClient = previousClient
+		claudeRecommendationsEndpoint = previousEndpoint
+	})
+
+	models, source := loadClaudeDesktopModels(context.Background())
+	if source != "fallback" {
+		t.Fatalf("model source = %q, want fallback", source)
+	}
+	for _, model := range models {
+		if model.Recommended {
+			t.Fatalf("offline fallback model %q must not enable Auto mode", model.Name)
+		}
+	}
+	if called {
+		t.Fatal("model recommendations request was sent without identity")
 	}
 }
 
-func TestClaudeDesktopConnectionStatusReportsMissingApp(t *testing.T) {
-	previousInstalled := claudeDesktopInstalled
-	claudeDesktopInstalled = func() bool { return false }
-	t.Cleanup(func() {
-		claudeDesktopInstalled = previousInstalled
-	})
+func TestClaudeGatewayRejectsEmptyUsableCatalog(t *testing.T) {
+	tests := []struct {
+		name      string
+		state     proxy.ClaudeDesktopAccessState
+		selection []string
+		wantError string
+	}{
+		{
+			name: "signed out",
+			state: proxy.ClaudeDesktopAccessState{
+				Cloud:   proxy.ClaudeDesktopCloudOn,
+				Account: proxy.ClaudeDesktopAccountSignedOut,
+			},
+			wantError: "Sign in to Ollama",
+		},
+		{
+			name:      "OLLAMA_NO_CLOUD or Cloud setting disabled",
+			state:     proxy.ClaudeDesktopAccessState{Cloud: proxy.ClaudeDesktopCloudOff},
+			wantError: "Cloud models are off",
+		},
+		{
+			name: "free account with only Pro selected",
+			state: proxy.ClaudeDesktopAccessState{
+				Cloud:   proxy.ClaudeDesktopCloudOn,
+				Account: proxy.ClaudeDesktopAccountSignedIn,
+				Plan:    "free",
+			},
+			selection: []string{"glm-5.2:cloud"},
+			wantError: "Choose another model",
+		},
+	}
 
-	status := getClaudeDesktopConnectionStatus()
-	if status.Installed || status.Configured || status.Connected {
-		t.Fatalf("Claude status = %+v, want missing and disconnected", status)
-	}
-	if err := setClaudeDesktopConnection(true, false); err == nil || !strings.Contains(err.Error(), "not installed") {
-		t.Fatalf("setClaudeDesktopConnection error = %v, want missing Claude error", err)
-	}
-	if err := prepareClaudeDesktopConnection(); err == nil || !strings.Contains(err.Error(), "not installed") {
-		t.Fatalf("prepareClaudeDesktopConnection error = %v, want missing Claude error", err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			if len(tt.selection) > 0 {
+				if err := launch.SaveClaudeDesktopModels(tt.selection); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			previousInstalled := claudeDesktopInstalled
+			previousAddr := claudeProxyListenAddr
+			previousAccessResolver := claudeAccessStateResolver
+			previousLocalResolver := claudeLocalModelsResolver
+			claudeDesktopInstalled = func() bool { return true }
+			claudeProxyListenAddr = "127.0.0.1:0"
+			claudeAccessStateResolver = func(context.Context) (proxy.ClaudeDesktopAccessState, error) {
+				return tt.state, nil
+			}
+			claudeLocalModelsResolver = func(context.Context) ([]string, error) { return nil, nil }
+			t.Cleanup(func() {
+				stopClaudeAppProxy()
+				claudeDesktopInstalled = previousInstalled
+				claudeProxyListenAddr = previousAddr
+				claudeAccessStateResolver = previousAccessResolver
+				claudeLocalModelsResolver = previousLocalResolver
+			})
+
+			err := startClaudeAppProxy()
+			if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("startClaudeAppProxy() error = %v, want %q", err, tt.wantError)
+			}
+			if claudeAppProxy != nil {
+				t.Fatal("Claude gateway started without a usable model")
+			}
+		})
 	}
 }
 
-func TestClaudeDesktopConnectionStatusKeepsConfiguredStateOnGatewayFailure(t *testing.T) {
+func TestClaudeGatewayStartupWithLocalSelectionSkipsCloudLookups(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("OLLAMA_HOST", "127.0.0.1:11434")
+	if err := launch.SaveClaudeDesktopModels([]string{"qwen3:8b"}); err != nil {
+		t.Fatal(err)
+	}
 	previousInstalled := claudeDesktopInstalled
-	previousDesktop := claudeDesktop
+	previousAddr := claudeProxyListenAddr
+	previousLoader := claudeModelsLoader
+	previousAccess := claudeAccessStateResolver
+	previousLocal := claudeLocalModelsResolver
 	claudeProxyMu.Lock()
-	previousErr := claudeProxyErr
-	previousFailure := claudeProxyFail
-	claudeProxyErr = errors.New("gateway failed")
-	claudeProxyFail = claudeProxyFailurePortConflict
+	previousGateway := claudeAppProxy
+	previousAvailable := claudeAvailableModels
+	previousSource := claudeModelSource
+	previousUpdated := claudeCatalogUpdated
+	claudeAppProxy = nil
 	claudeProxyMu.Unlock()
 	claudeDesktopInstalled = func() bool { return true }
-	claudeDesktop = &fakeClaudeDesktopController{configured: true}
+	claudeProxyListenAddr = "127.0.0.1:0"
+	loaderCalls := 0
+	accessCalls := 0
+	claudeModelsLoader = func(context.Context) ([]proxy.ClaudeDesktopModel, string) {
+		loaderCalls++
+		return proxy.DefaultClaudeDesktopModels(), "fallback"
+	}
+	claudeAccessStateResolver = func(context.Context) (proxy.ClaudeDesktopAccessState, error) {
+		accessCalls++
+		return proxy.ClaudeDesktopAccessState{
+			Cloud:   proxy.ClaudeDesktopCloudOn,
+			Account: proxy.ClaudeDesktopAccountSignedIn,
+			Plan:    "pro",
+		}, nil
+	}
+	claudeLocalModelsResolver = func(context.Context) ([]string, error) {
+		return []string{"qwen3:8b"}, nil
+	}
 	t.Cleanup(func() {
+		stopClaudeAppProxy()
 		claudeDesktopInstalled = previousInstalled
-		claudeDesktop = previousDesktop
+		claudeProxyListenAddr = previousAddr
+		claudeModelsLoader = previousLoader
+		claudeAccessStateResolver = previousAccess
+		claudeLocalModelsResolver = previousLocal
 		claudeProxyMu.Lock()
-		claudeProxyErr = previousErr
-		claudeProxyFail = previousFailure
+		claudeAppProxy = previousGateway
+		claudeAvailableModels = previousAvailable
+		claudeModelSource = previousSource
+		claudeCatalogUpdated = previousUpdated
 		claudeProxyMu.Unlock()
 	})
 
-	status := getClaudeDesktopConnectionStatus()
-	if !status.Configured || status.Connected || !status.StartFailed {
-		t.Fatalf("Claude status = %+v, want configured but unavailable", status)
+	if err := startClaudeAppProxy(); err != nil {
+		t.Fatal(err)
 	}
-}
+	if loaderCalls != 0 || accessCalls != 0 {
+		t.Fatalf("cloud startup calls = recommendations:%d access:%d, want zero", loaderCalls, accessCalls)
+	}
+	claudeProxyMu.Lock()
+	models := claudeAppProxy.Models()
+	claudeProxyMu.Unlock()
+	if len(models) != 1 || models[0].OllamaModel != "qwen3:8b" {
+		t.Fatalf("startup models = %+v", models)
+	}
 
-func TestClaudeDesktopInstallResultFromCode(t *testing.T) {
-	for _, tt := range []struct {
-		code int
-		want claudeDesktopInstallResult
-	}{
-		{code: 0, want: claudeDesktopInstallCancelled},
-		{code: 1, want: claudeDesktopInstallerOpened},
-		{code: 2, want: claudeDesktopInstallFailed},
-		{code: 99, want: claudeDesktopInstallFailed},
-	} {
-		if got := claudeDesktopInstallResultFromCode(tt.code); got != tt.want {
-			t.Errorf("claudeDesktopInstallResultFromCode(%d) = %q, want %q", tt.code, got, tt.want)
+	for _, model := range []string{"llama4", "llama4"} {
+		if err := launch.SaveClaudeDesktopModelMappings(map[string]string{"claude-sonnet-5": model}); err != nil {
+			t.Fatal(err)
+		}
+		claudeLocalModelsResolver = func(context.Context) ([]string, error) { return []string{model}, nil }
+		if err := reloadClaudeAppProxy(); err != nil {
+			t.Fatal(err)
+		}
+		if models := activeClaudeDesktopModels(); len(models) != 1 || models[0].OllamaModel != model {
+			t.Fatalf("models once %s is chosen = %+v", model, models)
 		}
 	}
 }
@@ -3105,10 +1761,6 @@ func TestClaudeGatewayRejectsOllamaHostPortConflict(t *testing.T) {
 	if claudeAppProxy != nil {
 		t.Fatal("Claude gateway started with a conflicting OLLAMA_HOST")
 	}
-	status := getClaudeDesktopConnectionSummary()
-	if !status.StartFailed || !status.PortConflict {
-		t.Fatalf("Claude status = %+v, want a failed start with a port conflict", status)
-	}
 }
 
 func TestClaudeGatewayPortTracksListenAddress(t *testing.T) {
@@ -3122,12 +1774,12 @@ func TestClaudeGatewayPortTracksListenAddress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reported := getClaudeDesktopConnectionSummary().GatewayPort; port != "23001" || reported != 23001 {
-		t.Fatalf("Claude gateway port = %q/%d, want 23001", port, reported)
+	if port != "23001" {
+		t.Fatalf("Claude gateway port = %q, want 23001", port)
 	}
 }
 
-func TestClaudeGatewayDoesNotReportPortConflictWithoutClaude(t *testing.T) {
+func TestClaudeGatewaySkippedWithoutClaude(t *testing.T) {
 	t.Setenv("OLLAMA_HOST", "0.0.0.0:11435")
 
 	previousInstalled := claudeDesktopInstalled
@@ -3136,18 +1788,12 @@ func TestClaudeGatewayDoesNotReportPortConflictWithoutClaude(t *testing.T) {
 	claudeProxyListenAddr = proxy.DefaultClaudeDesktopListenAddr
 	t.Cleanup(func() {
 		stopClaudeAppProxy()
-		claudeProxyMu.Lock()
-		clearClaudeProxyFailure()
-		claudeProxyMu.Unlock()
 		claudeDesktopInstalled = previousInstalled
 		claudeProxyListenAddr = previousAddr
 	})
 
 	if err := startClaudeAppProxy(); err != nil {
 		t.Fatalf("startClaudeAppProxy error = %v, want absent Claude to skip the gateway", err)
-	}
-	if status := getClaudeDesktopConnectionSummary(); status.StartFailed || status.PortConflict {
-		t.Fatal("absent Claude exposed a gateway port conflict")
 	}
 }
 
@@ -3171,16 +1817,10 @@ func TestClaudeGatewayRecoversAfterPortConflict(t *testing.T) {
 	if err := startClaudeAppProxy(); err == nil {
 		t.Fatal("startClaudeAppProxy succeeded while another service owned the port")
 	}
-	if status := getClaudeDesktopConnectionSummary(); !status.StartFailed || !status.PortConflict {
-		t.Fatalf("Claude status = %+v, want a failed start with a port conflict", status)
-	}
 
 	conflict.Close()
 	if err := startClaudeAppProxy(); err != nil {
 		t.Fatalf("startClaudeAppProxy did not recover after the port was released: %v", err)
-	}
-	if status := getClaudeDesktopConnectionSummary(); status.StartFailed || status.PortConflict {
-		t.Fatalf("Claude status = %+v, want a successful retry to clear the failure", status)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -3212,8 +1852,8 @@ func TestClaudeGatewayRejectsSpoofedExistingGateway(t *testing.T) {
 	if err := startClaudeAppProxy(); err == nil {
 		t.Fatal("startClaudeAppProxy trusted a listener with a spoofed health response")
 	}
-	if claudeAppProxy != nil || !getClaudeDesktopConnectionSummary().PortConflict {
-		t.Fatal("spoofed listener was not reported as a port conflict")
+	if claudeAppProxy != nil {
+		t.Fatal("the gateway started beside a spoofed listener")
 	}
 }
 
@@ -3243,19 +1883,7 @@ func TestClaudeGatewayWaitsForPreviousListenerToExit(t *testing.T) {
 	if err := startClaudeAppProxy(); err != nil {
 		t.Fatalf("startClaudeAppProxy did not acquire a released handoff port: %v", err)
 	}
-	if getClaudeDesktopConnectionSummary().StartFailed || claudeAppProxy == nil {
+	if claudeAppProxy == nil {
 		t.Fatal("released handoff port did not start the Claude gateway")
 	}
-}
-
-func setClaudeProxyRetry(t *testing.T, wait, poll time.Duration) {
-	t.Helper()
-	previousWait := claudeProxyRetryWait
-	previousPoll := claudeProxyRetryPoll
-	claudeProxyRetryWait = wait
-	claudeProxyRetryPoll = poll
-	t.Cleanup(func() {
-		claudeProxyRetryWait = previousWait
-		claudeProxyRetryPoll = previousPoll
-	})
 }

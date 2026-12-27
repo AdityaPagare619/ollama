@@ -42,16 +42,8 @@ void uiRequest(char *path);
 void registerSelfAsLoginItem(bool firstTimeRun);
 void unregisterSelfFromLoginItem();
 void handleConnectURL();
-bool SetClaudeGatewayInstalled(bool installed, bool restartClaude);
+void StartClaudeGateway(void);
+bool RemoveClaudeGateway(void);
 bool RestoreClaudeGatewayForShutdown(void);
 bool IsClaudeGatewayConfigured(void);
 bool IsClaudeDesktopRunning(void);
-enum ClaudeInstallResult
-{
-    ClaudeInstallCancelled,
-    ClaudeInstallerOpened,
-    ClaudeInstallFailed,
-};
-enum ClaudeInstallResult installClaudeDesktop(void);
-char *ClaudeDesktopDownloadRequest(char **authorization);
-bool InstallClaudeDesktopArchive(const char *archivePath);

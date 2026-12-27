@@ -3,11 +3,10 @@ import { call, on } from "./bridge";
 import { hold } from "./motion";
 import type {
   Found,
+  Launched,
   Account,
-  AppList,
   AppState,
   Block,
-  Claude,
   Event,
   Model,
   Models,
@@ -366,7 +365,7 @@ export async function boot() {
       undefined,
     );
     show(app.page || (last?.status === "cut" ? `chat/${last.id}` : "new"));
-    prefetch(app);
+    prefetch();
     call("window.view", { thinking: state.thinking }).catch(() => {});
   } catch (err) {
     toast(err);
@@ -380,15 +379,13 @@ const loaders = {
   ollama: () => call<Ollama>("ollama.get"),
   models: () => call<Models>("model.list"),
   here: () => call<Model[]>("model.here"),
-  apps: () => call<AppList>("apps.list"),
-  claude: () => call<Claude>("apps.state", { app: "claude", catalog: true }),
+  apps: () => call<Launched[]>("apps.list"),
 };
 type Kept = {
   ollama: Ollama;
   models: Models;
   here: Model[];
-  apps: AppList;
-  claude: Claude;
+  apps: Launched[];
 };
 const kept: Partial<Kept> = {};
 // failed is what went wrong the last time one of them was looked at.
@@ -445,9 +442,8 @@ export function useKept<K extends keyof Kept>(
   return [value, error];
 }
 
-async function prefetch(app: AppState) {
+async function prefetch() {
   const keys: (keyof Kept)[] = ["ollama", "apps"];
-  if (app.host.apps) keys.push("claude");
   for (const key of keys) refresh(key).catch(() => {});
   refreshAccount();
   // Ollama may still be starting, with the app. Until it's up there's no

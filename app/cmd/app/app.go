@@ -250,7 +250,6 @@ func main() {
 			go installUpdate()
 			return nil
 		},
-		Apps:   desktopApps(),
 		Notify: notify,
 		Reveal: reveal,
 		Awake:  keepAwake,

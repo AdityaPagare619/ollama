@@ -56,23 +56,13 @@ var ollamaPath = func() string {
 	return filepath.Join(pwd, "ollama")
 }()
 
-type claudeProxyFailure uint8
-
-const (
-	claudeProxyFailureNone claudeProxyFailure = iota
-	claudeProxyFailurePortConflict
-)
-
 // claudeDesktopController abstracts launch's Claude Desktop profile management
 // so app flows can be tested without probing a live gateway.
 type claudeDesktopController interface {
 	AutodiscoveryConfiguredWithAutoMode(autoMode bool) bool
 	UsesOllamaGateway() bool
-	Running() bool
-	Open() error
 	ConfigureAutodiscoveryWithAutoMode(autoMode bool) error
 	SetInstalledFromDesktopWithAutoMode(installed, restart, autoMode bool) error
-	ApplyProfileChange(change func() error, restartConfirmed bool) error
 	RestoreForShutdown(ctx context.Context) error
 }
 
@@ -86,8 +76,6 @@ var (
 	claudeLifecycleMu sync.Mutex
 	claudeProxyMu     sync.Mutex
 	claudeCatalogMu   sync.Mutex
-	claudeProxyErr    error
-	claudeProxyFail   claudeProxyFailure
 	claudeDesktop     claudeDesktopController = &launch.ClaudeDesktop{}
 
 	claudeDesktopInstalled        = launch.ClaudeDesktopInstalled
@@ -522,13 +510,7 @@ func osRun(_ func(), hasCompletedFirstRun, startHidden, showOnboarding bool, _ s
 }
 
 func reconcileClaudeAppProxy() error {
-	configured := claudeDesktop.UsesOllamaGateway()
-	if configured || len(launch.ClaudeDesktopModels()) > 0 {
-		if err := markClaudeDesktopIntegrationUsed(); err != nil {
-			slog.Warn("failed to remember existing Claude Desktop connection", "error", err)
-		}
-	}
-	if !claudeDesktopInstalled() || !configured {
+	if !claudeDesktopInstalled() || !claudeDesktop.UsesOllamaGateway() {
 		stopClaudeAppProxy()
 		return nil
 	}
@@ -562,32 +544,25 @@ func startClaudeAppProxy() error {
 	defer claudeProxyStartMu.Unlock()
 	claudeProxyMu.Lock()
 	if claudeAppProxy != nil {
-		clearClaudeProxyFailure()
 		claudeProxyMu.Unlock()
 		return nil
 	}
 	claudeProxyMu.Unlock()
 	if !claudeDesktopInstalled() {
 		slog.Debug("Claude Desktop is not installed; skipping gateway")
-		claudeProxyMu.Lock()
-		clearClaudeProxyFailure()
-		claudeProxyMu.Unlock()
 		return nil
 	}
 	ollamaURL := envconfig.ConnectableHost()
 	gatewayPort, err := claudeGatewayPort()
 	if err != nil {
-		return recordClaudeProxyFailure(fmt.Errorf("parse Claude gateway address: %w", err), claudeProxyFailureNone)
+		return fmt.Errorf("parse Claude gateway address: %w", err)
 	}
 	if ollamaURL.Port() == gatewayPort {
-		return recordClaudeProxyFailure(
-			fmt.Errorf("OLLAMA_HOST cannot use port %s because it is reserved for Claude", gatewayPort),
-			claudeProxyFailurePortConflict,
-		)
+		return fmt.Errorf("OLLAMA_HOST cannot use port %s because it is reserved for Claude", gatewayPort)
 	}
 	availableModels, activeModels, modelSource := resolveClaudeDesktopStartupCatalog(context.Background())
 	if err := ensureClaudeDesktopModelsAvailable(context.Background(), activeModels); err != nil {
-		return recordClaudeProxyFailure(err, claudeProxyFailureNone)
+		return err
 	}
 	gateway, err := proxy.NewClaudeDesktop(proxy.ClaudeDesktopConfig{
 		ListenAddr: claudeProxyListenAddr,
@@ -603,24 +578,43 @@ func startClaudeAppProxy() error {
 		ListLocalModels:    claudeLocalModelsResolver,
 	})
 	if err != nil {
-		return recordClaudeProxyFailure(err, claudeProxyFailureNone)
+		return err
 	}
 	if err := startClaudeGateway(gateway); err != nil {
 		_ = gateway.Close(context.Background())
-		failure := claudeProxyFailureNone
-		if errors.Is(err, syscall.EADDRINUSE) {
-			failure = claudeProxyFailurePortConflict
-		}
-		return recordClaudeProxyFailure(err, failure)
+		return err
 	}
 	claudeProxyMu.Lock()
 	claudeAppProxy = gateway
 	claudeAvailableModels = availableModels
 	claudeModelSource = modelSource
 	claudeCatalogUpdated = claudeCatalogNow()
-	clearClaudeProxyFailure()
 	claudeProxyMu.Unlock()
 	return nil
+}
+
+// StartClaudeGateway starts the gateway Claude Desktop talks to, as ollama
+// launch asks, or starts it again if the models it's to use have changed.
+//
+//export StartClaudeGateway
+func StartClaudeGateway() {
+	go func() {
+		if err := reloadClaudeAppProxy(); err != nil {
+			slog.Warn("failed to start Claude gateway", "error", err)
+		}
+	}()
+}
+
+func reloadClaudeAppProxy() error {
+	claudeLifecycleMu.Lock()
+	defer claudeLifecycleMu.Unlock()
+	claudeProxyMu.Lock()
+	gateway := claudeAppProxy
+	claudeProxyMu.Unlock()
+	if want := launch.ClaudeDesktopModelMappings(); gateway != nil && len(want) > 0 && !maps.Equal(proxy.ClaudeDesktopMappings(gateway.Models()), want) {
+		stopClaudeAppProxy()
+	}
+	return startClaudeAppProxy()
 }
 
 func resolveClaudeDesktopStartupCatalog(ctx context.Context) (available, selected []proxy.ClaudeDesktopModel, source string) {
@@ -1074,21 +1068,21 @@ func validateClaudeDesktopModels(models []proxy.ClaudeDesktopModel, state proxy.
 
 	// Prefer the action that resolves the broadest part of the selected set.
 	if _, ok := reasons[proxy.ClaudeDesktopAccessCloudOff]; ok {
-		return errors.New("Cloud models are off. Choose an installed model in Ollama Settings")
+		return errors.New("Cloud models are off. Choose an installed model with --model")
 	}
 	if _, ok := reasons[proxy.ClaudeDesktopAccessSignInRequired]; ok {
-		return errors.New("Sign in to Ollama or choose an installed model in Ollama Settings")
+		return errors.New("Sign in to Ollama or choose an installed model with --model")
 	}
 	if _, ok := reasons[proxy.ClaudeDesktopAccessUpgradeRequired]; ok {
-		return errors.New("Select another model in Settings to connect Claude")
+		return errors.New("Choose another model with --model to connect Claude")
 	}
 	if _, ok := reasons[proxy.ClaudeDesktopAccessModelNotInstalled]; ok {
-		return errors.New("Install the selected model or choose another model in Ollama Settings")
+		return errors.New("Install the selected model or choose another model with --model")
 	}
 	if _, ok := reasons[proxy.ClaudeDesktopAccessVerificationUnavailable]; ok {
 		return errClaudeDesktopAccessUnavailable
 	}
-	return errors.New("Choose at least one model in Ollama Settings")
+	return errors.New("Choose a model with --model")
 }
 
 func claudeGatewayPort() (string, error) {
@@ -1099,97 +1093,19 @@ func claudeGatewayPort() (string, error) {
 	return port, nil
 }
 
-// These helpers require claudeProxyMu to be held.
-func setClaudeProxyFailure(err error, failure claudeProxyFailure) error {
-	claudeProxyErr = err
-	claudeProxyFail = failure
-	return err
-}
-
-func recordClaudeProxyFailure(err error, failure claudeProxyFailure) error {
-	claudeProxyMu.Lock()
-	defer claudeProxyMu.Unlock()
-	return setClaudeProxyFailure(err, failure)
-}
-
-func clearClaudeProxyFailure() {
-	claudeProxyErr = nil
-	claudeProxyFail = claudeProxyFailureNone
-}
-
-//export SetClaudeGatewayInstalled
-func SetClaudeGatewayInstalled(installed C.bool, restartClaude C.bool) C.bool {
-	shouldInstall := installed != C._Bool(false)
-	shouldRestart := restartClaude != C._Bool(false)
-	if err := setClaudeGatewayInstalled(shouldInstall, shouldRestart); err != nil {
-		slog.Warn("failed to change Claude Desktop gateway installation", "installed", shouldInstall, "error", err)
-		return C._Bool(false)
-	}
-	return C._Bool(true)
-}
-
-func hasUsedClaudeDesktopIntegration() bool {
-	if appStore == nil {
-		return false
-	}
-	settings, err := appStore.Settings()
-	if err != nil {
-		slog.Warn("failed to read Claude Desktop integration history", "error", err)
-		return false
-	}
-	return settings.ClaudeDesktopUsed
-}
-
-func markClaudeDesktopIntegrationUsed() error {
-	if appStore == nil {
-		return nil
-	}
-	settings, err := appStore.Settings()
-	if err != nil {
-		return fmt.Errorf("load settings: %w", err)
-	}
-	if settings.ClaudeDesktopUsed {
-		return nil
-	}
-	settings.ClaudeDesktopUsed = true
-	if err := appStore.SetSettings(settings); err != nil {
-		return fmt.Errorf("save settings: %w", err)
-	}
-	return nil
-}
-
-func setClaudeGatewayInstalled(installed, restart bool) error {
+// RemoveClaudeGateway gives Claude Desktop its own settings back, and starts it
+// again if it's running.
+//
+//export RemoveClaudeGateway
+func RemoveClaudeGateway() C.bool {
 	claudeLifecycleMu.Lock()
 	defer claudeLifecycleMu.Unlock()
-
-	if installed && !claudeDesktopInstalled() {
-		return errors.New("Claude Desktop is not installed")
+	if err := claudeDesktop.SetInstalledFromDesktopWithAutoMode(false, true, false); err != nil {
+		slog.Warn("failed to restore Claude Desktop", "error", err)
+		return C._Bool(false)
 	}
-	if installed {
-		// A failed first attempt must still expose Claude's Settings recovery UI.
-		if err := markClaudeDesktopIntegrationUsed(); err != nil {
-			return fmt.Errorf("remember Claude Desktop connection: %w", err)
-		}
-		if err := startClaudeAppProxy(); err != nil {
-			return err
-		}
-	}
-	autoMode := false
-	if installed {
-		var err error
-		autoMode, err = effectiveClaudeDesktopAutoMode(activeClaudeDesktopModels())
-		if err != nil {
-			return err
-		}
-	}
-	err := claudeDesktop.SetInstalledFromDesktopWithAutoMode(installed, restart, autoMode)
-	if !claudeDesktop.UsesOllamaGateway() {
-		stopClaudeAppProxy()
-	}
-	if err != nil {
-		return err
-	}
-	return nil
+	stopClaudeAppProxy()
+	return C._Bool(true)
 }
 
 //export IsClaudeDesktopRunning
@@ -1200,465 +1116,6 @@ func IsClaudeDesktopRunning() C.bool {
 //export IsClaudeGatewayConfigured
 func IsClaudeGatewayConfigured() C.bool {
 	return C._Bool(claudeDesktop.UsesOllamaGateway())
-}
-
-func getClaudeDesktopConnectionSummary() claudeDesktopStatus {
-	return claudeDesktopConnectionSummary(hasUsedClaudeDesktopIntegration())
-}
-
-func claudeDesktopRequestCount() uint64 {
-	claudeProxyMu.Lock()
-	gateway := claudeAppProxy
-	claudeProxyMu.Unlock()
-	if gateway == nil {
-		return 0
-	}
-	return gateway.Counts().Routed
-}
-
-func claudeDesktopConnectionSummary(used bool) claudeDesktopStatus {
-	claudeProxyMu.Lock()
-	proxyErr := claudeProxyErr
-	proxyFailure := claudeProxyFail
-	claudeProxyMu.Unlock()
-	port := 0
-	if portText, err := claudeGatewayPort(); err == nil {
-		port, _ = strconv.Atoi(portText)
-	}
-	installed := claudeDesktopInstalled()
-	configured := installed && claudeDesktop.UsesOllamaGateway()
-	status := claudeDesktopStatus{
-		Supported:      true,
-		Used:           used,
-		Installed:      installed,
-		Configured:     configured,
-		Connected:      configured && proxyErr == nil,
-		Running:        launch.ClaudeDesktopRunning(),
-		StartFailed:    proxyErr != nil,
-		PortConflict:   proxyFailure == claudeProxyFailurePortConflict,
-		GatewayPort:    port,
-		RoutedRequests: claudeDesktopRequestCount(),
-	}
-	if proxyErr != nil {
-		status.Error = proxyErr.Error()
-	}
-	return status
-}
-
-func getClaudeDesktopConnectionStatus() claudeDesktopStatus {
-	return claudeDesktopConnectionStatus(context.Background())
-}
-
-func claudeDesktopConnectionStatus(ctx context.Context) claudeDesktopStatus {
-	used := hasUsedClaudeDesktopIntegration()
-	var availableModels, selectedModels []proxy.ClaudeDesktopModel
-	var modelSource string
-	accessState := proxy.ClaudeDesktopAccessState{
-		Cloud:   proxy.ClaudeDesktopCloudUnknown,
-		Account: proxy.ClaudeDesktopAccountUnknown,
-	}
-	if used {
-		claudeProxyMu.Lock()
-		gateway := claudeAppProxy
-		cachedCatalogHasCloud := hasCloudClaudeDesktopModel(claudeAvailableModels)
-		claudeProxyMu.Unlock()
-		var accessErr error
-		accessState, accessErr = claudeAccessStateResolver(ctx)
-		if accessErr != nil {
-			slog.Debug("could not resolve Claude model access for Settings", "error", accessErr)
-		}
-		var current []proxy.ClaudeDesktopModel
-		if gateway != nil {
-			current = gateway.Models()
-		}
-		if accessErr == nil && accessState.Cloud == proxy.ClaudeDesktopCloudOn {
-			// Local-only startup deliberately seeds the cache with only the active
-			// routes. Settings still needs the recommendation catalog when Cloud is on.
-			availableModels, selectedModels, modelSource = refreshClaudeDesktopCatalog(ctx, current, !cachedCatalogHasCloud)
-		} else {
-			selectedModels = current
-			if len(selectedModels) == 0 {
-				selectedModels = proxy.SelectClaudeDesktopModels(nil, launch.ClaudeDesktopModels())
-			}
-			availableModels = selectedModels
-			if len(selectedModels) > 0 {
-				modelSource = "user"
-			}
-		}
-	}
-	selected := make(map[string]struct{})
-	for _, model := range selectedModels {
-		selected[model.Name] = struct{}{}
-	}
-	var localNames []string
-	var localErr error
-	if len(availableModels) > 0 {
-		localNames, localErr = claudeLocalModelsResolver(ctx)
-		if localErr != nil {
-			slog.Debug("could not load local models for Claude Settings", "error", localErr)
-		}
-	}
-	localModels := make(map[string]struct{}, len(localNames))
-	for _, name := range localNames {
-		localModels[name] = struct{}{}
-	}
-	modelStatuses := make([]claudeDesktopModelStatus, 0, len(availableModels))
-	for _, model := range availableModels {
-		_, isSelected := selected[model.Name]
-		name := model.Name
-		if model.Cloud {
-			name = model.OllamaModel
-		}
-		_, installed := localModels[model.OllamaModel]
-		access := proxy.EvaluateClaudeDesktopModelAccess(model, accessState, installed, localErr == nil)
-		modelStatuses = append(modelStatuses, claudeDesktopModelStatus{
-			Name:         name,
-			DisplayName:  name,
-			Description:  model.Description,
-			Cloud:        model.Cloud,
-			Selected:     isSelected,
-			AutoMode:     claudeDesktopModelSupportsAutoMode(model),
-			Availability: access.Availability,
-			Reason:       access.Reason,
-			RequiredPlan: access.RequiredPlan,
-		})
-	}
-	mappedModels := proxy.ClaudeDesktopMappings(selectedModels)
-	if len(mappedModels) == 0 && len(launch.ClaudeDesktopModels()) == 0 {
-		mappedModels = proxy.DefaultClaudeDesktopMappingsForModels(availableModels)
-	}
-	mappingStatuses := make([]claudeDesktopMappingStatus, 0, proxy.MaxClaudeDesktopModels)
-	for _, route := range proxy.ClaudeDesktopRoutes() {
-		mappingStatuses = append(mappingStatuses, claudeDesktopMappingStatus{
-			RouteID:   route.ID,
-			RouteName: route.DisplayName,
-			Model:     mappedModels[route.ID],
-		})
-	}
-
-	status := claudeDesktopConnectionSummary(used)
-	autoMode, autoModeErr := launch.ClaudeDesktopAutoModeEnabled()
-	status.AutoMode = autoMode
-	status.ModelSource = modelSource
-	status.Models = modelStatuses
-	status.Mappings = mappingStatuses
-	if status.Error == "" && autoModeErr != nil {
-		status.Error = autoModeErr.Error()
-	}
-	return status
-}
-
-func resolveClaudeDesktopDefaultMappings(ctx context.Context) (map[string]string, error) {
-	available, _ := claudeModelsLoader(ctx)
-	mappings := proxy.DefaultClaudeDesktopMappingsForModels(available)
-	if len(mappings) == 0 {
-		return nil, errors.New("no Claude model mapping defaults are available")
-	}
-	return mappings, nil
-}
-
-func setClaudeDesktopConnection(enabled, restartConfirmed bool) error {
-	if !claudeDesktopInstalled() {
-		return errors.New("Claude Desktop is not installed")
-	}
-	return setClaudeGatewayInstalled(enabled, restartConfirmed)
-}
-
-func prepareClaudeDesktopConnection() error {
-	if !claudeDesktopInstalled() {
-		return errors.New("Claude Desktop is not installed")
-	}
-	if err := startClaudeAppProxy(); err != nil {
-		return err
-	}
-	autoMode, err := effectiveClaudeDesktopAutoMode(activeClaudeDesktopModels())
-	if err == nil {
-		err = claudeDesktop.ConfigureAutodiscoveryWithAutoMode(autoMode)
-	}
-	if !claudeDesktop.UsesOllamaGateway() {
-		stopClaudeAppProxy()
-	}
-	return err
-}
-
-func openClaudeDesktopApplication() error {
-	return launch.OpenClaudeDesktop()
-}
-
-func setClaudeDesktopAutoMode(enabled, restartConfirmed bool) error {
-	models := activeClaudeDesktopModels()
-	if enabled && !claudeDesktopModelsSupportAutoMode(models) {
-		return errors.New("select at least one cloud model available to your Ollama.com account")
-	}
-	previous, err := launch.ClaudeDesktopAutoModeEnabled()
-	if err != nil {
-		return err
-	}
-	if previous == enabled && (!claudeDesktop.UsesOllamaGateway() || claudeDesktop.AutodiscoveryConfiguredWithAutoMode(enabled)) {
-		return nil
-	}
-	if !claudeDesktop.UsesOllamaGateway() {
-		// The preference takes effect the next time the profile is written.
-		if err := launch.SaveClaudeDesktopAutoMode(enabled); err != nil {
-			return fmt.Errorf("save Claude Desktop auto mode: %w", err)
-		}
-		return nil
-	}
-	return claudeDesktop.ApplyProfileChange(func() error {
-		// Persist only after the native layer has established that a running
-		// Claude process may be restarted. Canceling consent must be a no-op.
-		if err := launch.SaveClaudeDesktopAutoMode(enabled); err != nil {
-			return fmt.Errorf("save Claude Desktop auto mode: %w", err)
-		}
-		return claudeDesktop.ConfigureAutodiscoveryWithAutoMode(enabled)
-	}, restartConfirmed)
-}
-
-func applyClaudeDesktopMappings(mappings map[string]string, restartConfirmed bool) (bool, error) {
-	return applyClaudeDesktopMappingsWithOpen(mappings, restartConfirmed, true)
-}
-
-func resetClaudeDesktopMappings(restartConfirmed bool) (bool, error) {
-	claudeLifecycleMu.Lock()
-	defer claudeLifecycleMu.Unlock()
-
-	if !hasUsedClaudeDesktopIntegration() {
-		return false, nil
-	}
-	mappings, err := resolveClaudeDesktopDefaultMappings(context.Background())
-	if err != nil {
-		return false, err
-	}
-	if !claudeDesktop.UsesOllamaGateway() {
-		if maps.Equal(launch.ClaudeDesktopModelMappings(), mappings) {
-			return false, nil
-		}
-		if err := launch.SaveClaudeDesktopModelMappings(mappings); err != nil {
-			return false, fmt.Errorf("save Claude Desktop model mappings: %w", err)
-		}
-		return true, nil
-	}
-	return applyClaudeDesktopMappingsWithOpen(mappings, restartConfirmed, false)
-}
-
-func applyClaudeDesktopMappingsWithOpen(mappings map[string]string, restartConfirmed, openWhenStopped bool) (bool, error) {
-	if !claudeDesktopInstalled() {
-		return false, errors.New("Claude Desktop is not installed")
-	}
-	knownRoutes := make(map[string]struct{}, proxy.MaxClaudeDesktopModels)
-	for _, route := range proxy.ClaudeDesktopRoutes() {
-		knownRoutes[route.ID] = struct{}{}
-	}
-	for routeID, model := range mappings {
-		if _, ok := knownRoutes[routeID]; !ok {
-			return false, fmt.Errorf("unknown Claude Desktop route %q", routeID)
-		}
-		if strings.TrimSpace(model) == "" {
-			continue
-		}
-	}
-	if len(mappings) == 0 {
-		return false, errors.New("map at least one Claude Desktop route")
-	}
-	claudeProxyMu.Lock()
-	gateway := claudeAppProxy
-	previousAvailable := append([]proxy.ClaudeDesktopModel(nil), claudeAvailableModels...)
-	previousSource := claudeModelSource
-	previousCatalogUpdated := claudeCatalogUpdated
-	claudeProxyMu.Unlock()
-	var current []proxy.ClaudeDesktopModel
-	if gateway != nil {
-		current = gateway.Models()
-	}
-	available, refreshedCurrent, _ := refreshClaudeDesktopCatalog(context.Background(), current, true)
-	if len(current) == 0 {
-		current = refreshedCurrent
-	}
-
-	localNames, localErr := claudeLocalModelsResolver(context.Background())
-	if localErr != nil {
-		slog.Debug("could not load local models for Claude Desktop selection", "error", localErr)
-	}
-	accessState, accessErr := claudeAccessStateResolver(context.Background())
-	if accessErr != nil {
-		slog.Debug("could not resolve Claude model access for selection", "error", accessErr)
-	}
-	selectable := available
-	mappedNames := make([]string, 0, len(mappings))
-	for _, name := range mappings {
-		if name = strings.TrimSpace(name); name != "" {
-			mappedNames = append(mappedNames, name)
-		}
-	}
-	if accessErr == nil && accessState.Cloud == proxy.ClaudeDesktopCloudOn && hasExplicitCloudClaudeDesktopModelName(mappedNames) {
-		cloudModels, err := claudeCloudModelsResolver(context.Background())
-		if err != nil {
-			slog.Debug("could not load account cloud models for Claude selection", "error", err)
-		} else {
-			selectable = mergeClaudeDesktopCloudInventory(available, cloudModels)
-		}
-	}
-	selected, err := mapKnownClaudeDesktopModels(selectable, current, localNames, mappings)
-	if err != nil {
-		return false, err
-	}
-	if err := ensureClaudeDesktopModelsAvailable(context.Background(), selected); err != nil {
-		return false, err
-	}
-
-	normalized := proxy.ClaudeDesktopMappings(selected)
-	previousSelection := launch.ClaudeDesktopModels()
-	previousMappings := launch.ClaudeDesktopModelMappings()
-	mappingsChanged := !maps.Equal(previousMappings, normalized)
-	// The Settings button must never restart a live Claude process when there
-	// is no mapping change to apply. A stopped app may still use the same button
-	// to repair its profile and launch Claude.
-	if !mappingsChanged && claudeDesktop.Running() {
-		return false, nil
-	}
-	restoreState := func() error {
-		var rollbackErr error
-		if gateway != nil && len(current) > 0 {
-			rollbackErr = gateway.SetModels(current)
-		}
-		if err := launch.RestoreClaudeDesktopModelMappings(previousSelection, previousMappings); err != nil {
-			rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore Claude Desktop model mappings: %w", err))
-		}
-		claudeProxyMu.Lock()
-		claudeAvailableModels = previousAvailable
-		claudeModelSource = previousSource
-		claudeCatalogUpdated = previousCatalogUpdated
-		claudeProxyMu.Unlock()
-		return rollbackErr
-	}
-	if gateway == nil {
-		applyInitialChange := func() error {
-			if mappingsChanged {
-				if err := launch.SaveClaudeDesktopModelMappings(normalized); err != nil {
-					return fmt.Errorf("save Claude Desktop model mappings: %w", err)
-				}
-			}
-			if err := startClaudeAppProxy(); err != nil {
-				return err
-			}
-			autoMode, err := effectiveClaudeDesktopAutoMode(selected)
-			if err != nil {
-				return err
-			}
-			return claudeDesktop.ConfigureAutodiscoveryWithAutoMode(autoMode)
-		}
-		if err := claudeDesktop.ApplyProfileChange(applyInitialChange, restartConfirmed); err != nil {
-			if errors.Is(err, launch.ErrClaudeDesktopRestartConfirmationRequired) {
-				return false, err
-			}
-			stopClaudeAppProxy()
-			return false, errors.Join(err, restoreState())
-		}
-		if openWhenStopped && !claudeDesktop.Running() {
-			if err := claudeDesktop.Open(); err != nil {
-				if mappingsChanged {
-					return true, fmt.Errorf("Claude model mappings were saved, but Claude Desktop could not open: %w", err)
-				}
-				return false, fmt.Errorf("open Claude Desktop: %w", err)
-			}
-		}
-		return mappingsChanged, nil
-	}
-	applyModelChange := func() error {
-		if mappingsChanged {
-			if err := launch.SaveClaudeDesktopModelMappings(normalized); err != nil {
-				return fmt.Errorf("save Claude Desktop model mappings: %w", err)
-			}
-			if err := gateway.SetModels(selected); err != nil {
-				return err
-			}
-			claudeProxyMu.Lock()
-			claudeAvailableModels = includeSelectedClaudeDesktopModels(available, selected)
-			claudeModelSource = "user"
-			claudeProxyMu.Unlock()
-		}
-		autoMode, err := effectiveClaudeDesktopAutoMode(selected)
-		if err != nil {
-			return err
-		}
-		if err := claudeDesktop.ConfigureAutodiscoveryWithAutoMode(autoMode); err != nil {
-			return err
-		}
-		return nil
-	}
-	if err := claudeDesktop.ApplyProfileChange(applyModelChange, restartConfirmed); err != nil {
-		if errors.Is(err, launch.ErrClaudeDesktopRestartConfirmationRequired) {
-			return false, err
-		}
-		return false, errors.Join(err, restoreState())
-	}
-	if openWhenStopped && !claudeDesktop.Running() {
-		if err := claudeDesktop.Open(); err != nil {
-			if mappingsChanged {
-				return true, fmt.Errorf("Claude model mappings were saved, but Claude Desktop could not open: %w", err)
-			}
-			return false, fmt.Errorf("open Claude Desktop: %w", err)
-		}
-	}
-	return mappingsChanged, nil
-}
-
-func mapKnownClaudeDesktopModels(available, current []proxy.ClaudeDesktopModel, localNames []string, mappings map[string]string) ([]proxy.ClaudeDesktopModel, error) {
-	selectable := includeSelectedClaudeDesktopModels(available, current)
-	allowed := make(map[string]struct{}, len(selectable)+len(localNames))
-	for _, model := range selectable {
-		allowed[model.Name] = struct{}{}
-		allowed[model.OllamaModel] = struct{}{}
-	}
-	for _, name := range localNames {
-		allowed[strings.TrimSpace(name)] = struct{}{}
-	}
-	for routeID, rawName := range mappings {
-		name := strings.TrimSpace(rawName)
-		if name == "" {
-			continue
-		}
-		if _, ok := allowed[name]; !ok {
-			return nil, fmt.Errorf("model %q mapped from %s is not installed or recommended for Claude Desktop", name, routeID)
-		}
-	}
-
-	selected := proxy.MapClaudeDesktopModels(selectable, mappings)
-	if len(selected) == 0 {
-		return nil, errors.New("map at least one Claude Desktop route")
-	}
-	return selected, nil
-}
-
-func selectKnownClaudeDesktopModels(available, current []proxy.ClaudeDesktopModel, localNames, names []string) ([]proxy.ClaudeDesktopModel, error) {
-	selectable := includeSelectedClaudeDesktopModels(available, current)
-	allowed := make(map[string]struct{}, len(selectable)+len(localNames))
-	for _, model := range selectable {
-		allowed[model.Name] = struct{}{}
-		allowed[model.OllamaModel] = struct{}{}
-	}
-	for _, name := range localNames {
-		allowed[strings.TrimSpace(name)] = struct{}{}
-	}
-	for _, name := range names {
-		if _, ok := allowed[strings.TrimSpace(name)]; !ok {
-			return nil, fmt.Errorf("model %q is not installed, recommended, or available to this Ollama.com account", name)
-		}
-	}
-
-	selected := proxy.SelectClaudeDesktopModels(selectable, names)
-	if len(selected) == 0 {
-		return nil, errors.New("select at least one Claude Desktop model")
-	}
-	return selected, nil
-}
-
-func requestClaudeDesktopInstall() claudeDesktopInstallResult {
-	return claudeDesktopInstallResultFromCode(int(C.installClaudeDesktop()))
-}
-
-func claudeDesktopDownloadEndpoint(baseURL string) string {
-	return strings.TrimRight(baseURL, "/") + "/download-app?app=claude-desktop&type=mac-zip"
 }
 
 func newSignedOllamaRequest(ctx context.Context, method, endpoint string) (*http.Request, error) {
@@ -1677,56 +1134,12 @@ func newSignedOllamaRequest(ctx context.Context, method, endpoint string) (*http
 	return req, nil
 }
 
-//export ClaudeDesktopDownloadRequest
-func ClaudeDesktopDownloadRequest(authorization **C.char) *C.char {
-	if authorization == nil {
-		return nil
-	}
-	*authorization = nil
-
-	req, err := newSignedOllamaRequest(context.Background(), http.MethodGet, claudeDesktopDownloadEndpoint(ui.OllamaDotCom))
-	if err != nil {
-		slog.Warn("failed to prepare Claude Desktop download request", "error", err)
-		return nil
-	}
-	*authorization = C.CString(req.Header.Get("Authorization"))
-	return C.CString(req.URL.String())
-}
-
-//export InstallClaudeDesktopArchive
-func InstallClaudeDesktopArchive(path *C.cchar_t) C.bool {
-	archivePath := C.GoString((*C.char)(unsafe.Pointer(path)))
-	installedPath, err := installClaudeDesktopZip(archivePath, claudeDesktopInstallDestinations(), verifyClaudeDesktopBundle)
-	if errors.Is(err, errClaudeDesktopDestinationExists) && claudeDesktopInstalled() {
-		slog.Info("Claude Desktop was installed while its download was in progress")
-		return C._Bool(true)
-	}
-	if err != nil {
-		slog.Warn("failed to install Claude Desktop archive", "error", err)
-		return C._Bool(false)
-	}
-	slog.Info("installed Claude Desktop", "path", installedPath)
-	return C._Bool(true)
-}
-
-func claudeDesktopInstallResultFromCode(code int) claudeDesktopInstallResult {
-	switch code {
-	case int(C.ClaudeInstallerOpened):
-		return claudeDesktopInstallerOpened
-	case int(C.ClaudeInstallCancelled):
-		return claudeDesktopInstallCancelled
-	default:
-		return claudeDesktopInstallFailed
-	}
-}
-
 func stopClaudeAppProxy() {
 	claudeProxyStartMu.Lock()
 	defer claudeProxyStartMu.Unlock()
 	claudeProxyMu.Lock()
 	proxy := claudeAppProxy
 	claudeAppProxy = nil
-	clearClaudeProxyFailure()
 	claudeProxyMu.Unlock()
 	if proxy == nil {
 		return
@@ -1839,9 +1252,6 @@ func handleConnectURL() {
 
 // checkAndHandleExistingInstance is not needed on non-Windows platforms
 func checkAndHandleExistingInstance(_ string) {}
-
-// desktopApps connects Claude Desktop for the page.
-func desktopApps() ui.Apps { return desktop{} }
 
 // installUpdate installs the downloaded update and starts the new version,
 // as Restart to update in the menu does.

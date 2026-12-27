@@ -315,6 +315,7 @@ Supported integrations:
 
 Examples:
   ollama launch
+  ollama launch claude-desktop
   ollama launch claude-desktop --restore
   ollama launch claude
   ollama launch claude --model <model>
@@ -330,9 +331,6 @@ Examples:
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			if restoreFlag {
 				return nil
-			}
-			if len(args) > 0 && launchCommandIsClaudeDesktop(args[0]) {
-				return fmt.Errorf("Claude Desktop can only be restored from the command line: ollama launch claude-desktop --restore")
 			}
 			if len(args) > 0 && strings.EqualFold(args[0], "pi") {
 				return nil
@@ -416,11 +414,6 @@ Examples:
 	return cmd
 }
 
-func launchCommandIsClaudeDesktop(name string) bool {
-	canonical, _, err := LookupIntegration(name)
-	return err == nil && canonical == claudeDesktopIntegrationName
-}
-
 type launcherClient struct {
 	apiClient             *api.Client
 	inventory             *modelInventory
@@ -491,6 +484,11 @@ func LaunchIntegration(ctx context.Context, req IntegrationLaunchRequest) error 
 	policy := launchIntegrationPolicy(req)
 	if req.Restore {
 		return restoreIntegration(name, runner, req)
+	}
+	if _, ok := runner.(*ClaudeDesktop); ok {
+		restorePolicy := withLaunchConfirmPolicy(policy.confirmPolicy())
+		defer restorePolicy()
+		return launchClaudeDesktop(req)
 	}
 	if pi, ok := runner.(*Pi); ok {
 		restorePolicy := withLaunchConfirmPolicy(policy.confirmPolicy())

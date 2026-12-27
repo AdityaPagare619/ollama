@@ -51,5 +51,5 @@ void toggleView(char *name);
 // From app_darwin.m.
 
 // confirmAlert asks the person to confirm message, as the page's confirm()
-// does, with the app's wording for restarting Claude.
+// does.
 bool confirmAlert(const char *message);
