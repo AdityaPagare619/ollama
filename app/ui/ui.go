@@ -310,7 +310,7 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 	case "chat.delete":
 		return nil, s.remove(a.ID)
 	case "chat.restore":
-		return nil, s.restore(a.ID)
+		return nil, s.restore(ctx, a.ID)
 	case "prefs.set":
 		if a.Prefs == nil {
 			return nil, errors.New("no prefs")
@@ -547,16 +547,22 @@ func (s *Server) remove(id string) error {
 }
 
 // restore brings back the last chat deleted.
-func (s *Server) restore(id string) error {
+func (s *Server) restore(ctx context.Context, id string) error {
 	s.mu.Lock()
 	v := s.deleted
-	s.deleted = nil
-	s.mu.Unlock()
 	if v == nil || v.info.ID != id {
+		s.mu.Unlock()
 		return fmt.Errorf("no deleted chat %q", id)
 	}
-	s.chats.restore(v)
-	return nil
+	s.deleted = nil
+	s.mu.Unlock()
+	err := s.chats.restore(ctx, v)
+	if err != nil {
+		s.mu.Lock()
+		s.deleted = v
+		s.mu.Unlock()
+	}
+	return err
 }
 
 // warm loads the model new messages go to, if it runs here, so the first

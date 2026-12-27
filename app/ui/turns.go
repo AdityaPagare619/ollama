@@ -431,6 +431,11 @@ func (cs *chats) halt(ctx context.Context, id string) error {
 		}
 	}
 	cs.mu.Unlock()
+	return t.ended(ctx)
+}
+
+// ended waits for a turn that was stopped, if there is one, to end.
+func (t *turn) ended(ctx context.Context) error {
 	if t == nil {
 		return nil
 	}
@@ -677,17 +682,26 @@ func (cs *chats) remove(id string) *view {
 	return v
 }
 
-// restore brings back a chat that was removed, as it was.
-func (cs *chats) restore(v *view) {
+// restore brings back a chat that was removed, as it was, once the reply that
+// removing it stopped has ended.
+func (cs *chats) restore(ctx context.Context, v *view) error {
+	cs.mu.Lock()
+	t := v.turn
+	cs.mu.Unlock()
+	if err := t.ended(ctx); err != nil {
+		return err
+	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	if v.turn != nil {
-		v.turn, v.info.Status = nil, "stopped"
-	}
 	v.unsaved = true
 	cs.views[v.info.ID] = v
+	if t != nil {
+		v.turn, v.info.Status = nil, "stopped"
+		cs.end(v)
+	}
 	cs.changed(v)
 	cs.dirty(v)
+	return nil
 }
 
 // close stops every turn and command, and waits a little for them to end.
@@ -736,9 +750,6 @@ func (cs *chats) run(ctx context.Context, v *view, t *turn, c chat, user api.Mes
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	defer close(t.done)
-	if cs.views[c.ID] != v {
-		return
-	}
 	if result != nil {
 		v.messages, v.whited = result.Messages, true
 		if v.stats != nil && !t.stopped {
@@ -746,6 +757,9 @@ func (cs *chats) run(ctx context.Context, v *view, t *turn, c chat, user api.Mes
 		}
 	}
 	t.cancel()
+	if cs.views[c.ID] != v {
+		return
+	}
 	if err != nil && !t.stopped && !t.failed && !errors.Is(err, context.Canceled) {
 		t.failed = true
 		cs.add(v, failure(err.Error(), c.Model))

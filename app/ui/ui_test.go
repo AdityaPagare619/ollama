@@ -503,7 +503,8 @@ func TestNames(t *testing.T) {
 // TestDelete checks a session deleted is gone, and comes back whole when
 // the person wants it back.
 func TestDelete(t *testing.T) {
-	ts := httptest.NewServer(&model{})
+	fake := &model{}
+	ts := httptest.NewServer(fake)
 	defer ts.Close()
 	t.Setenv("OLLAMA_HOST", ts.URL)
 	db := filepath.Join(t.TempDir(), "db.sqlite")
@@ -532,6 +533,21 @@ func TestDelete(t *testing.T) {
 	data, _ := json.Marshal(id)
 	if _, err := s.Handle(t.Context(), "chat.restore", data); err == nil {
 		t.Error("brought back twice")
+	}
+
+	// One that's working is brought back stopped, and can go on.
+	fake.command = "echo hi"
+	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "run it"})
+	waitFor(t, s, chat.ID, func(b Block) bool { return b.State == "waiting" })
+	handle[any](t, s, "chat.delete", id)
+	handle[any](t, s, "chat.restore", id)
+	if snap := handle[Snapshot](t, s, "chat.open", id); snap.Chat.Status != "stopped" || blockKinds(snap.Blocks) != "user text end user tool end" {
+		t.Errorf("brought back, it's %s with %s", snap.Chat.Status, blockKinds(snap.Blocks))
+	}
+	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "say hello"})
+	waitDone(t, s, chat.ID)
+	if req := fake.last(); !strings.Contains(req, "run it") {
+		t.Errorf("the model lost what was said before: %s", req)
 	}
 }
 
