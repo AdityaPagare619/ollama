@@ -30,7 +30,7 @@ import {
   useStore,
 } from "./store";
 import type { Summary } from "./types";
-import { Avatar, Icon, drag, useName, usePlace } from "./ui";
+import { Avatar, Icon, drag, useName, usePlace, lately } from "./ui";
 
 // toolsWidth is what the sidebar's top needs from its first button on: three
 // there, and two at its end.
@@ -383,8 +383,7 @@ function Fresh({ id }: { id: string }) {
 
 // Row is one chat, on one line: its name, a gray dot while it works, an
 // orange one while it waits for the person, a blue one once it's finished
-// while they were elsewhere, a pin or a box if it's pinned or archived, and
-// its menu, by its … button, or where it's right-clicked. What it's doing
+// while they were elsewhere, a pin if it's pinned, and its menu, by its … button, or where it's right-clicked. What it's doing
 // shows with its name on hover, and when it's found by what was said in it,
 // the line that says it is under its name.
 function Row({
@@ -421,7 +420,10 @@ function Row({
     : waiting
       ? "bg-orange"
       : fresh && "bg-blue";
-  const mark = chat.pinned ? "pin" : chat.archived && found ? "archivebox" : "";
+  const mark = chat.pinned ? "pin" : "";
+  // Chats found may have the same name, so each says when it was, or that it's
+  // archived.
+  const which = found && (chat.archived ? "Archived" : lately(chat.updated));
   const note = chat.note ?? "";
   const line = working
     ? note || "Working"
@@ -454,12 +456,14 @@ function Row({
             </span>
           )}
         </span>
-        {(shortcut || dot || mark) && (
+        {(shortcut || which || dot || mark) && (
           <span
             className={`grid h-[18px] shrink-0 place-items-center text-[11.5px] text-muted tabular-nums group-hover:opacity-0 ${menu ? "opacity-0" : ""}`}
           >
             {shortcut ? (
               `${windows ? "Ctrl+" : "⌘"}${shortcut}`
+            ) : which ? (
+              which
             ) : dot ? (
               <span className={`block size-[7px] rounded-full ${dot}`} />
             ) : (

@@ -509,6 +509,13 @@ export function ago(at?: number | string): string {
   return then.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
+// lately is when something was, as short as tells it from the rest: the time if
+// it was today, then Yesterday, then the date.
+export const lately = (at: string) =>
+  new Date(at).toDateString() === new Date().toDateString()
+    ? shortTime(at)
+    : ago(at);
+
 // byPower ranks models by how capable they are, most first, as near as
 // their size tells: a model's parameters are most of its size. Models in
 // Ollama Cloud come first, since they are far bigger than any that runs
