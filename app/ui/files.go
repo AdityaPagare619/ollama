@@ -245,7 +245,7 @@ func withFiles(files []Attached) message {
 // canSee says if a message has images its model can't see.
 func (s *Server) canSee(ctx context.Context, model string, m message) error {
 	if len(m.images) > 0 && !s.sees(ctx, model) {
-		return fmt.Errorf("%s can't see images. Choose a model that can, such as Gemma 4", model)
+		return fmt.Errorf("%s can't see images. Choose a model that can", modelName(model))
 	}
 	return nil
 }
