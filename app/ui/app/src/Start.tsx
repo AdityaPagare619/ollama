@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useStore } from "./store";
 
 // late is when the carrot sleeps.
 const late = () => new Date().getHours() >= 23 || new Date().getHours() < 5;
@@ -25,15 +26,33 @@ export function Hello({
   );
 }
 
+// lines are what a new chat says, by day and late at night.
+const lines = {
+  day: [
+    "What's on your mind?",
+    "Where should we start?",
+    "What are you curious about?",
+    "What's next?",
+  ],
+  night: ["Late-night thoughts?", "One more thing?", "Nice and quiet."],
+};
+
+// line is the next of them for each new chat, which keeps it.
+let turn = Math.floor(Math.random() * 12);
+let last = "";
+function line(chat: string, night: boolean) {
+  if (last && chat !== last) turn++;
+  last = chat;
+  const these = night ? lines.night : lines.day;
+  return these[turn % these.length];
+}
+
 export function Greeting({ incognito }: { incognito?: boolean }) {
   const [night] = useState(late);
+  const chat = useStore((s) => s.open?.chat.id ?? "");
   return (
     <h1 className="m-0 truncate text-[20px]/7 font-semibold">
-      {incognito
-        ? "You're incognito"
-        : night
-          ? "Late-night thoughts?"
-          : "What should we dig into?"}
+      {incognito ? "You're incognito." : line(chat, night)}
     </h1>
   );
 }
