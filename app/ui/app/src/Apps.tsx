@@ -28,7 +28,7 @@ export function Apps() {
               <Row key={a.id} app={a} />
             ))}
             <p className="mt-3 mb-0 ml-[46px] text-[13px] text-muted select-text">
-              To disconnect, use{" "}
+              To restore Claude Desktop or ChatGPT to previous settings, use{" "}
               <code className="font-mono text-[12px]">--restore</code>
             </p>
           </section>
