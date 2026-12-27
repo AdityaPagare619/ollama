@@ -603,7 +603,7 @@ export function leaveIncognito() {
 }
 
 // missing says a model runs here, and isn't downloaded yet.
-const missing = (m: Model) => !m.cloud && !m.installed;
+export const missing = (m: Model) => !m.cloud && !m.installed;
 
 // send sends a message in the chat open, and says whether it went. Signed
 // out, a message for a model in Ollama Cloud waits in the chat for the

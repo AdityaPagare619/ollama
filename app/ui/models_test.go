@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ollama/ollama/app/catalog"
@@ -198,5 +199,56 @@ func TestModelsHere(t *testing.T) {
 	handle[any](t, s, "model.delete", map[string]string{"model": "small"})
 	if name := <-deleted; name != "small" {
 		t.Errorf("deleted %q", name)
+	}
+}
+
+// TestModelGone checks a model Ollama lists, and then can't find, counts as not
+// downloaded once it's been asked about, until it's downloaded.
+func TestModelGone(t *testing.T) {
+	var here atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			fmt.Fprint(w, `{"models":[{"name":"llama3.1:latest","model":"llama3.1:latest","size":4920753328,"capabilities":["completion"]}]}`)
+		case "/api/show":
+			if !here.Load() {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"error":"model 'llama3.1' not found"}`)
+				return
+			}
+			fmt.Fprint(w, `{"capabilities":["completion"]}`)
+		case "/api/pull":
+			here.Store(true)
+			fmt.Fprintln(w, `{"status":"success"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	s := newServer(t, filepath.Join(t.TempDir(), "db.sqlite"))
+	defer s.Close()
+	installed := func() bool {
+		for _, m := range handle[ModelList](t, s, "model.list", nil).Models {
+			if m.Name == "llama3.1" {
+				return m.Installed
+			}
+		}
+		t.Fatal("it isn't listed")
+		return false
+	}
+	ask := map[string]string{"model": "llama3.1"}
+	if !installed() {
+		t.Error("it's not downloaded, though Ollama lists it and nobody's asked")
+	}
+	if e := handle[Efforts](t, s, "model.efforts", ask); !e.Missing || installed() {
+		t.Errorf("missing = %t, installed = %t once it can't be found", e.Missing, installed())
+	}
+	s.pull("llama3.1")
+	if !installed() {
+		t.Error("it's not downloaded after its download")
+	}
+	if e := handle[Efforts](t, s, "model.efforts", ask); e.Missing {
+		t.Error("it's missing after its download")
 	}
 }

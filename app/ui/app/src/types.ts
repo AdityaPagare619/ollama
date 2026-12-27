@@ -227,7 +227,13 @@ export type Model = {
 
 // Efforts are how hard a model can think, and how hard it thinks unless
 // told. auto says Auto works with it (ui.Efforts).
-export type Efforts = { levels: string[]; default?: string; auto?: boolean };
+export type Efforts = {
+  levels: string[];
+  default?: string;
+  auto?: boolean;
+  // missing says it isn't here, even if it's listed.
+  missing?: boolean;
+};
 
 // Found is a chat where some text was said, and the line around it.
 export type Found = { id: string; text: string };

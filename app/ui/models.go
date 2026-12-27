@@ -48,6 +48,9 @@ func (s *Server) models(ctx context.Context) (ModelList, error) {
 		use = append(use, name)
 	}
 	sizes := maps.Clone(s.pulling)
+	for i, m := range all {
+		all[i].Installed = m.Installed && (m.Cloud || !s.gone[m.Name])
+	}
 	s.mu.Unlock()
 	slices.Sort(use[1:])
 	for _, name := range use {
@@ -226,6 +229,9 @@ type Efforts struct {
 	Default string   `json:"default,omitempty"`
 	// Auto says Auto works with the model.
 	Auto bool `json:"auto,omitempty"`
+	// Missing says the model isn't here, even if Ollama lists it, as it does
+	// one whose files are gone.
+	Missing bool `json:"missing,omitempty"`
 }
 
 // efforts lists how hard a model can think, from what Ollama says about
@@ -233,7 +239,8 @@ type Efforts struct {
 func efforts(ctx context.Context, client *api.Client, model string) Efforts {
 	show, err := client.Show(ctx, &api.ShowRequest{Model: model})
 	if err != nil {
-		return Efforts{Levels: []string{"off", "low", "medium", "high"}}
+		var status api.StatusError
+		return Efforts{Levels: []string{"off", "low", "medium", "high"}, Missing: errors.As(err, &status) && status.StatusCode == http.StatusNotFound}
 	}
 	return offered(show)
 }

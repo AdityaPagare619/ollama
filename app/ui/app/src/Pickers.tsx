@@ -64,6 +64,7 @@ export function useEfforts(): { levels: string[]; level: string } {
         efforts.set(model, e);
         setSaid(e);
         foundAuto(model, !!e.auto);
+        if (e.missing) refresh("models").catch(() => {});
       })
       .catch(() => {});
     // How much context a model here has is known once it's loaded, as a

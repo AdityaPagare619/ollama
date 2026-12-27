@@ -113,13 +113,15 @@ type Server struct {
 	deleted *view
 	// pulling is how big each model that's downloading is, as far as is known.
 	pulling map[string]int64
+	// gone are the models Ollama lists that turned out not to be here.
+	gone map[string]bool
 	// chosen are the files the person chose to add, by their paths.
 	chosen map[string]bool
 }
 
 // New starts the chats with the saved prefs.
 func New(ctx context.Context, client *api.Client, st *store.Store, host Host) (*Server, error) {
-	s := &Server{Client: client, Events: &Events{}, Store: st, Host: host, history: newHistory(st), pulling: map[string]int64{}, chosen: map[string]bool{}}
+	s := &Server{Client: client, Events: &Events{}, Store: st, Host: host, history: newHistory(st), pulling: map[string]int64{}, gone: map[string]bool{}, chosen: map[string]bool{}}
 	if u, err := user.Current(); err == nil {
 		// An account may have only a username, which isn't what to call someone.
 		if name := strings.TrimSpace(u.Name); !strings.EqualFold(name, u.Username) {
@@ -356,6 +358,9 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 	case "model.efforts":
 		e := efforts(ctx, s.Client, a.Model)
 		e.Auto = s.auto(ctx, a.Model)
+		s.mu.Lock()
+		s.gone[catalog.Short(a.Model)] = e.Missing
+		s.mu.Unlock()
 		return e, nil
 	case "chat.usage":
 		o, err := s.ollama(ctx)
@@ -711,6 +716,9 @@ func (s *Server) pull(name string) {
 	})
 	s.mu.Lock()
 	delete(s.pulling, name)
+	if err == nil {
+		delete(s.gone, catalog.Short(name))
+	}
 	s.mu.Unlock()
 	fields := map[string]any{"model": name, "done": true}
 	if err != nil {

@@ -37,6 +37,7 @@ import {
   useKept,
   useStore,
   waiting,
+  missing,
 } from "./store";
 import type { Attached, Block, Review, Summary } from "./types";
 import {
@@ -1229,11 +1230,34 @@ function ProblemCard({
   const other = problem.model && problem.model !== model;
   const local = models?.models.find((m) => !m.cloud && m.installed);
   const fixed = (kind === "signin" && signedIn) || (!web && !isCloud(model));
+  // A model that turned out not to be here downloads from here, and then
+  // answers.
+  const gone =
+    kind === "missing" &&
+    !other &&
+    !!models?.models.some((m) => m.name === model && missing(m));
+  const now = useStore((s) => s.pulls[model]);
+  const going = gone && !!now && !now.done;
+  const waits = useRef(false);
+  useEffect(() => {
+    if (!waits.current || !now?.done) return;
+    waits.current = false;
+    if (retry && !now.error) again(retry);
+  }, [now?.done]);
 
   type Button = { label: string; onClick(): void };
   const buttons: Button[] = [];
   // Auto review stopped a command: the card says why, and asks nothing.
-  if (retry && kind !== "review") {
+  if (gone) {
+    if (retry && !going)
+      buttons.push({
+        label: now?.error ? "Try again" : "Download",
+        onClick: () => {
+          waits.current = true;
+          pull(model);
+        },
+      });
+  } else if (retry && kind !== "review") {
     if (!fixed) {
       if (kind === "signin")
         buttons.push({ label: link || "Sign in", onClick: () => signIn() });
@@ -1266,10 +1290,25 @@ function ProblemCard({
       className={`${askCard} flex origin-bottom-left animate-arrive items-center gap-5 overflow-hidden p-5`}
     >
       <div className="min-w-0 flex-1">
-        <div className="text-[16px] leading-[22px] font-semibold">{title}</div>
-        {detail && (
+        <div className="text-[16px] leading-[22px] font-semibold">
+          {gone
+            ? going
+              ? `Downloading ${modelName(model)}`
+              : `${modelName(model)} isn't downloaded yet`
+            : title}
+        </div>
+        {(gone || detail) && (
           <div className="mt-1 text-[14px] leading-[1.5] text-muted">
-            {detail}
+            {!gone
+              ? detail
+              : now?.error
+                ? `The download stopped: ${now.error}`
+                : "It answers once it's downloaded."}
+          </div>
+        )}
+        {going && (
+          <div className="mt-4 flex">
+            <Progress pull={now} />
           </div>
         )}
         {buttons.length > 0 && (
