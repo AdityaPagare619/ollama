@@ -112,7 +112,7 @@ func sendToPage(event json.RawMessage) {
 	}
 }
 
-// desktopApps is nil: Claude Desktop and ChatGPT aren't connected on Windows.
+// desktopApps is nil: Claude Desktop isn't connected on Windows.
 func desktopApps() ui.Apps { return nil }
 
 // notify shows a notification about a chat, from the tray, unless the person

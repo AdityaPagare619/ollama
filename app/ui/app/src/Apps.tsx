@@ -1,17 +1,11 @@
 import { useState, type ReactNode } from "react";
 import { call } from "./bridge";
-import { keep, refresh, toast, useKept, useStore } from "./store";
-import type {
-  ChatGPTModels,
-  ChatGPTResult,
-  Claude,
-  ClaudeResult,
-} from "./types";
+import { keep, useKept, useStore } from "./store";
+import type { Claude, ClaudeResult } from "./types";
 import { Icon, Page, Pill, Spinner, modelName, copy } from "./ui";
 
-// Apps is the page of apps that use Ollama's models: Claude
-// and ChatGPT, which the Mac app connects, and the apps started from a
-// terminal, each with its command to copy.
+// Apps is the page of apps that use Ollama's models: Claude, which the Mac app
+// connects, and the apps started from a terminal, each with its command to copy.
 export function Apps() {
   const host = useStore((s) => s.app?.host);
   const [list] = useKept("apps");
@@ -93,7 +87,7 @@ export function Apps() {
 
 const icons: Record<string, string> = {
   claude: "claude",
-  chatgpt: "codex",
+  "launch:chatgpt": "codex",
   "launch:claude": "claude-code",
   "launch:codex": "codex-color",
   "launch:openclaw": "openclaw",
@@ -115,7 +109,7 @@ const black = ["codex", "cline", "copilot"];
 
 // AppMark is an app's icon, or the first letter of its name.
 function AppMark({ id, name }: { id: string; name: string }) {
-  const key = id === "claude" || id === "chatgpt" ? id : "launch:" + id;
+  const key = id === "claude" ? id : "launch:" + id;
   return (
     <span className="grid size-[34px] shrink-0 place-items-center rounded-[10px] bg-hover font-semibold text-text2">
       {id === "terminal" ? (
@@ -133,13 +127,12 @@ function AppMark({ id, name }: { id: string; name: string }) {
   );
 }
 
-// DesktopApps are Claude's and ChatGPT's cards. Changing what an app uses
+// DesktopApps are Claude's card. Changing what an app uses
 // may need it to restart, which the person confirms first.
-export function DesktopApps() {
+function DesktopApps() {
   return (
     <>
       <ClaudeCard />
-      <ChatGPTCard />
     </>
   );
 }
@@ -359,165 +352,6 @@ function ClaudeCard() {
           >
             Reset models
           </button>
-        </>
-      )}
-    </Card>
-  );
-}
-
-const chatgptAdd =
-  "Restart ChatGPT to add Ollama models? Any work in progress will stop.";
-const chatgptRemove =
-  "Restart ChatGPT to remove Ollama models? Any work in progress will stop.";
-const chatgptUpdate =
-  "Restart ChatGPT to update Ollama models? Any work in progress will stop.";
-
-function ChatGPTCard() {
-  const [s, failed] = useKept("chatgpt");
-  const [draft, setDraft] = useState<string[] | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
-
-  const connect = async (on: boolean) => {
-    setBusy(true);
-    setProblem("");
-    try {
-      let r = await call<ChatGPTResult>("apps.connect", {
-        app: "chatgpt",
-        args: { on },
-      });
-      if (
-        r.restartConfirmationRequired &&
-        window.confirm(on ? chatgptAdd : chatgptRemove)
-      ) {
-        r = await call<ChatGPTResult>("apps.connect", {
-          app: "chatgpt",
-          args: { on, restart: true },
-        });
-      }
-      if (r.error) setProblem(r.error);
-      await refresh("chatgpt");
-    } catch (err) {
-      setProblem((err as Error).message);
-    }
-    setBusy(false);
-  };
-
-  const save = async (action: "models" | "resetModels", models?: string[]) => {
-    setBusy(true);
-    setProblem("");
-    try {
-      let r = await call<ChatGPTModels>(`apps.${action}`, {
-        app: "chatgpt",
-        args: { models },
-      });
-      if (r.restartConfirmationRequired && window.confirm(chatgptUpdate)) {
-        r = await call<ChatGPTModels>(`apps.${action}`, {
-          app: "chatgpt",
-          args: { models, restart: true },
-        });
-      }
-      if (r.error) setProblem(r.error);
-      else setDraft(null);
-      if (s) keep("chatgpt", { ...s, models: r });
-    } catch (err) {
-      setProblem((err as Error).message);
-    }
-    setBusy(false);
-  };
-
-  const st = s?.status;
-  const settings = s?.models.settings;
-  let line = "Add Ollama's models to ChatGPT";
-  const actions: [string, () => void, boolean?][] = [];
-  if (st && !st.supported) line = "ChatGPT needs a newer Mac to connect";
-  else if (st && !st.installed)
-    actions.push([
-      busy ? "Opening…" : "Install ChatGPT",
-      () => call("apps.install", { app: "chatgpt" }).catch(toast),
-      true,
-    ]);
-  else if (st && !st.connected)
-    actions.push([busy ? "Connecting…" : "Connect", () => connect(true), true]);
-  else if (st) {
-    line = st.disconnectPending
-      ? "Disconnecting when ChatGPT restarts"
-      : st.running
-        ? `Connected · ${st.requests || 0} requests from ChatGPT`
-        : "Connected · ChatGPT isn't open";
-    actions.push([busy ? "Working…" : "Disconnect", () => connect(false)]);
-  }
-  const picked = new Set(draft ?? settings?.selected ?? []);
-  const max = settings?.maxModels || 1;
-
-  return (
-    <Card
-      id="chatgpt"
-      name="ChatGPT"
-      line={line}
-      busy={busy}
-      spinner={!s}
-      actions={actions}
-      problem={problem || failed || s?.models.warning}
-    >
-      {st?.connected && settings && (
-        <>
-          <div className="text-[13.5px] font-semibold">Models</div>
-          <div className="text-[13px] text-muted">
-            ChatGPT can use up to {max} of Ollama's models.
-          </div>
-          {settings.models.map((m) => {
-            const on = picked.has(m.name);
-            return (
-              <label
-                key={m.name}
-                className="flex items-center gap-2 text-[13.5px]"
-              >
-                <input
-                  type="checkbox"
-                  checked={on}
-                  disabled={
-                    busy ||
-                    (!on &&
-                      (m.availability !== "available" || picked.size >= max))
-                  }
-                  onChange={() => {
-                    const next = new Set(picked);
-                    if (on) next.delete(m.name);
-                    else next.add(m.name);
-                    setDraft([...next]);
-                  }}
-                />
-                {(m.displayName || modelName(m.name)) +
-                  (m.recommended ? " · Recommended" : "") +
-                  (m.availability !== "available"
-                    ? ` · ${m.reason || "unavailable"}`
-                    : "")}
-              </label>
-            );
-          })}
-          {st.running && (
-            <div className="text-[13px] text-muted">
-              ChatGPT restarts to use Ollama. Anything it's doing stops.
-            </div>
-          )}
-          <div className="flex items-center gap-1.5">
-            <Pill
-              primary
-              disabled={busy || !draft || !picked.size}
-              onClick={() => save("models", [...picked])}
-            >
-              {busy ? "Saving…" : "Save"}
-            </Pill>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => save("resetModels")}
-              className={linkButton}
-            >
-              Use recommended models
-            </button>
-          </div>
         </>
       )}
     </Card>

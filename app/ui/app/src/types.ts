@@ -275,7 +275,7 @@ export type Event =
   | { seq: number; type: "view.toggle"; name: string }
   | { seq: number; type: "window.full"; on: boolean };
 
-// Apps: Claude Desktop and ChatGPT (app/cmd/app/apps_darwin.go), and the
+// Apps: Claude Desktop (app/cmd/app/apps_darwin.go), and the
 // apps started from a terminal (app/ui/apps.go).
 type Launched = {
   id: string;
@@ -321,52 +321,5 @@ export type ClaudeResult = {
   status: Claude;
   error?: string;
   mappingsApplied?: boolean;
-  restartConfirmationRequired?: boolean;
-};
-
-type ChatGPTStatus = {
-  used: boolean;
-  supported: boolean;
-  installed: boolean;
-  connected: boolean;
-  disconnectPending?: boolean;
-  running: boolean;
-  model?: string;
-  models?: string[];
-  maxModels: number;
-  requests: number;
-};
-
-export type ChatGPTModels = {
-  settings: {
-    supported: boolean;
-    installed: boolean;
-    connected: boolean;
-    running: boolean;
-    usesDefaults: boolean;
-    selected: string[];
-    available: string[];
-    models: {
-      name: string;
-      displayName: string;
-      description?: string;
-      recommended?: boolean;
-      selected: boolean;
-      availability: string;
-      reason?: string;
-      requiredPlan?: string;
-    }[];
-    maxModels: number;
-  };
-  error?: string;
-  warning?: string;
-  restartConfirmationRequired?: boolean;
-};
-
-export type ChatGPT = { status: ChatGPTStatus; models: ChatGPTModels };
-
-export type ChatGPTResult = {
-  status: ChatGPTStatus;
-  error?: string;
   restartConfirmationRequired?: boolean;
 };

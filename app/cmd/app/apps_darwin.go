@@ -7,19 +7,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"time"
 
 	"github.com/ollama/ollama/cmd/launch"
 	"github.com/ollama/ollama/internal/proxy"
 )
 
-// desktop connects Claude Desktop and ChatGPT to Ollama for the page.
+// desktop connects Claude Desktop to Ollama for the page.
 // Operations run off the main thread, so finding the models they can use
 // doesn't hold up the window.
 type desktop struct{}
 
-func (desktop) List() []string { return []string{"claude", "chatgpt"} }
+func (desktop) List() []string { return []string{"claude"} }
 
 // State returns an app's state: the saved settings at once, or with
 // catalog, the models it can use too, which takes longer.
@@ -33,18 +32,6 @@ func (desktop) State(ctx context.Context, app string, catalog bool) (any, error)
 			status = claudeDesktopConnectionStatus(ctx)
 		}
 		return status, late(ctx)
-	case "chatgpt":
-		settings := codexDesktopSettingsSummary()
-		result := codexDesktopModelsSettingsResult{Settings: settings}
-		if catalog && settings.Installed {
-			var err error
-			result.Settings, err = codexDesktopSettingsWithInventory(ctx, settings)
-			if err != nil {
-				slog.Warn("failed to read ChatGPT's models", "error", err)
-				result.Warning = codexDesktopModelRefreshError(result.Settings)
-			}
-		}
-		return map[string]any{"status": getCodexDesktopStatus(), "models": result}, late(ctx)
 	}
 	return nil, fmt.Errorf("no app %q", app)
 }
@@ -63,7 +50,6 @@ func (desktop) Do(_ context.Context, app, action string, args json.RawMessage) (
 		On       bool              `json:"on"`
 		Restart  bool              `json:"restart"`
 		Mappings map[string]string `json:"mappings"`
-		Models   []string          `json:"models"`
 	}
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &a); err != nil {
@@ -78,20 +64,6 @@ func (desktop) Do(_ context.Context, app, action string, args json.RawMessage) (
 		}
 		return r
 	}
-	chatgpt := func(err error) codexDesktopModelsSettingsResult {
-		models, statusErr := getCodexDesktopModelsSettings()
-		r := codexDesktopModelsSettingsResult{Settings: models}
-		switch {
-		case errors.Is(err, errCodexDesktopRestartConfirmationRequired):
-			r.RestartConfirmationRequired = true
-		case err != nil:
-			r.Error = err.Error()
-		case statusErr != nil:
-			r.Warning = codexDesktopModelRefreshError(models)
-		}
-		return r
-	}
-
 	switch app + "." + action {
 	case "claude.connect":
 		return claude(false, setClaudeDesktopConnection(a.On, a.Restart)), nil
@@ -109,27 +81,8 @@ func (desktop) Do(_ context.Context, app, action string, args json.RawMessage) (
 		return claude(false, setClaudeDesktopAutoMode(a.On, a.Restart)), nil
 	case "claude.requests":
 		return claudeDesktopRequestCount(), nil
-	case "chatgpt.connect":
-		return changeCodexDesktopConnection(a.On, a.Restart), nil
-	case "chatgpt.install":
-		return requestCodexDesktopInstall(), nil
-	case "chatgpt.models":
-		return chatgpt(applyCodexDesktopModels(a.Models, a.Restart)), nil
-	case "chatgpt.resetModels":
-		return chatgpt(resetCodexDesktopModels()), nil
-	case "chatgpt.requests":
-		return codexDesktop.OllamaRequestCount(), nil
-	case "chatgpt.used":
-		return nil, markCodexDesktopIntegrationUsed()
 	}
 	return nil, fmt.Errorf("%s can't %s", app, action)
-}
-
-func codexDesktopModelRefreshError(settings codexDesktopModelsSettings) string {
-	if len(settings.Selected) > 0 {
-		return "Couldn’t refresh available models. Your saved models are unchanged."
-	}
-	return "Couldn’t refresh available models. Try again."
 }
 
 func claudeDesktopSettingsSummary() claudeDesktopStatus {

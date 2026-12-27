@@ -807,7 +807,7 @@ export function fake(emit: (e: Event) => void) {
             avatar: q.get("avatar") ?? undefined,
           },
     "apps.list": () => ({
-      connected: ["claude", "chatgpt"],
+      connected: ["claude"],
       launched: [
         {
           id: "claude",

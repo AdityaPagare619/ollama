@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { DesktopApps } from "./Apps";
 import { call, computer } from "./bridge";
 import {
   keep,
@@ -23,17 +22,15 @@ import { Drawn } from "./icons";
 const lengths = [0, 4096, 8192, 16384, 32768, 65536, 131072, 262144];
 
 // Settings is a page of its own, laid out as the Ollama app's Settings
-// always were: the account, then how Ollama runs, then where chats work,
-// then the desktop apps. It shows all at once, from what the app loaded as
-// it started (useKept), and each change saves at once, and says so.
+// always were: the account, then how Ollama runs, then where chats work.
+// It shows all at once, from what the app loaded as it started (useKept), and
+// each change saves at once, and says so.
 export function Settings() {
   const app = useStore((s) => s.app);
   const out = useStore(signedOut);
   const auto = useStore(autoWorks);
   const asked = useStore((s) => s.asked);
   const [o, oError] = useKept("ollama");
-  const [claude, claudeError] = useKept("claude");
-  const [chatgpt, chatgptError] = useKept("chatgpt");
   const [resetting, setResetting] = useState(false);
   const [saved, flash] = useSaved();
   useEffect(() => {
@@ -87,17 +84,9 @@ export function Settings() {
     setResetting(false);
   };
 
-  // The page waits for everything it shows, so nothing fills in after. What
-  // couldn't be read doesn't hold it up: the app's cards say what went
-  // wrong, and the Ollama card is left out.
-  const has = (v: unknown, err?: string) => v !== undefined || !!err;
-  const ready =
-    !!app &&
-    asked &&
-    has(o, oError) &&
-    (!app.host.apps ||
-      (has(claude, claudeError) && has(chatgpt, chatgptError)));
-  if (!ready) return <section className="flex-1" />;
+  // The page waits for everything it shows, so nothing fills in after. If
+  // the Ollama card's settings couldn't be read, it's left out.
+  if (!app || !asked || (!o && !oError)) return <section className="flex-1" />;
 
   const reviewer = auto
     ? `A model on this ${computer} reviews its own, so nothing leaves it.`
@@ -260,20 +249,6 @@ export function Settings() {
               }
             />
           </Card>
-        )}
-        {app?.host.apps && (
-          <section
-            aria-labelledby="apps-heading"
-            className="flex flex-col gap-2"
-          >
-            <h2
-              id="apps-heading"
-              className="m-0 text-[13px] font-normal text-muted"
-            >
-              Apps
-            </h2>
-            <DesktopApps />
-          </section>
         )}
         <div className="flex items-center justify-between gap-4">
           {/* Help, which the account menu had. */}

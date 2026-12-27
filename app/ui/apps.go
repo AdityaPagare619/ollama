@@ -13,7 +13,7 @@ import (
 // Apps connects apps on this computer, such as Claude Desktop, to Ollama.
 // An app's state, and what an action returns, are JSON the page reads.
 type Apps interface {
-	// List names the apps it connects, such as claude and chatgpt.
+	// List names the apps it connects, such as claude.
 	List() []string
 	// State returns an app's state: its saved settings, or with catalog,
 	// the models it can use too, which takes longer.
@@ -40,17 +40,16 @@ type AppList struct {
 }
 
 // launchOrder is the order the Ollama app lists them in. The rest follow.
-var launchOrder = []string{"claude", "codex", "openclaw", "opencode", "hermes", "hermes-desktop", "droid", "pi", "cline"}
+var launchOrder = []string{"chatgpt", "claude", "codex", "openclaw", "opencode", "hermes", "hermes-desktop", "droid", "pi", "cline"}
 
 // launched lists the apps started with ollama launch, and the terminal.
-// ChatGPT is left out: the native app connects it.
 func launched() []Launched {
 	infos := launch.ListIntegrationInfos()
 	byName := make(map[string]launch.IntegrationInfo, len(infos))
 	for _, info := range infos {
 		byName[info.Name] = info
 	}
-	seen := map[string]bool{"chatgpt": true}
+	seen := map[string]bool{}
 	var ordered []launch.IntegrationInfo
 	for _, name := range launchOrder {
 		if info, ok := byName[name]; ok {

@@ -15,43 +15,6 @@
 extern NSString *SystemWidePath;
 
 static NSString *const ClaudeDownloadPageURL = @"https://claude.com/download";
-static NSString *const ChatGPTDownloadPageURL = @"https://chatgpt.com/download";
-static NSString *const ChatGPTDiskImageURL =
-    @"https://persistent.oaistatic.com/codex-app-prod/Codex.dmg";
-
-typedef NS_ENUM(NSInteger, DesktopDownloadKind) {
-    DesktopDownloadNone,
-    DesktopDownloadClaude,
-    DesktopDownloadChatGPT,
-};
-
-typedef NS_ENUM(NSInteger, ChatGPTRestartAction) {
-    ChatGPTRestartActionAddModels,
-    ChatGPTRestartActionUpdateModels,
-    ChatGPTRestartActionRemoveModels,
-};
-
-static void configureChatGPTRestartAlert(NSAlert *alert,
-                                         ChatGPTRestartAction action) {
-    switch (action) {
-    case ChatGPTRestartActionAddModels:
-        [alert setMessageText:@"Restart ChatGPT to add Ollama models?"];
-        [alert setInformativeText:
-            @"ChatGPT must restart to add Ollama models. Any running task will stop."];
-        break;
-    case ChatGPTRestartActionUpdateModels:
-        [alert setMessageText:@"Restart ChatGPT to update Ollama models?"];
-        [alert setInformativeText:
-            @"ChatGPT must restart to update Ollama models. Any running task will stop."];
-        break;
-    case ChatGPTRestartActionRemoveModels:
-        [alert setMessageText:@"Restart ChatGPT to remove Ollama models?"];
-        [alert setInformativeText:
-            @"ChatGPT must restart to remove Ollama models. Any running task will stop."];
-        break;
-    }
-    [alert addButtonWithTitle:@"Restart ChatGPT"];
-}
 
 @interface AppDelegate () <NSURLSessionDownloadDelegate>
 @property(strong, nonatomic) NSStatusItem *statusItem;
@@ -68,18 +31,13 @@ static void configureChatGPTRestartAlert(NSAlert *alert,
 @property(assign, nonatomic) BOOL claudeDownloadCancelled;
 @property(assign, nonatomic) BOOL claudeDownloadCompleted;
 @property(assign, nonatomic) BOOL claudeDownloadModalRunning;
-@property(assign, nonatomic) DesktopDownloadKind desktopDownloadKind;
 @property(assign, nonatomic) BOOL quitInProgress;
 @property(assign, nonatomic) BOOL systemTerminationReplyPending;
 @property(strong, nonatomic) NSApplication *systemTerminationApplication;
 - (enum ClaudeInstallResult)downloadClaude;
-- (enum ClaudeInstallResult)downloadChatGPT;
-- (enum ClaudeInstallResult)downloadDesktopApp:(DesktopDownloadKind)kind;
 - (enum ClaudeInstallResult)finishDesktopDownload;
 - (void)showClaudeDownloadFailure:(NSError *)error;
 - (void)showClaudeInstallFailure:(NSError *)error;
-- (void)showChatGPTDownloadFailure:(NSError *)error;
-- (void)showChatGPTInstallFailure:(NSError *)error;
 - (void)requestQuit;
 - (void)completeSystemTermination;
 @end
@@ -455,98 +413,41 @@ static NSImage *ollamaApplicationIcon(void) {
     }
 }
 
-- (void)showChatGPTDownloadFailure:(NSError *)error {
-    appLogInfo([NSString stringWithFormat:@"Unable to download ChatGPT: %@",
-                                          error]);
-    NSAlert *alert = [[NSAlert alloc] init];
-    [alert setAlertStyle:NSAlertStyleWarning];
-    [alert setIcon:ollamaApplicationIcon()];
-    [alert setMessageText:@"ChatGPT couldn’t be downloaded"];
-    [alert setInformativeText:
-        @"Try again or download ChatGPT from its website."];
-    [alert addButtonWithTitle:@"Open download page"];
-    [alert addButtonWithTitle:@"Cancel"];
-    if ([alert runModal] == NSAlertFirstButtonReturn) {
-        [[NSWorkspace sharedWorkspace]
-            openURL:[NSURL URLWithString:ChatGPTDownloadPageURL]];
-    }
-}
-
-- (void)showChatGPTInstallFailure:(NSError *)error {
-    appLogInfo([NSString stringWithFormat:@"Unable to install ChatGPT: %@",
-                                          error]);
-    NSAlert *alert = [[NSAlert alloc] init];
-    [alert setAlertStyle:NSAlertStyleWarning];
-    [alert setIcon:ollamaApplicationIcon()];
-    [alert setMessageText:@"ChatGPT couldn’t be installed"];
-    [alert setInformativeText:
-        @"Try again or install ChatGPT from its website."];
-    [alert addButtonWithTitle:@"Open download page"];
-    [alert addButtonWithTitle:@"Cancel"];
-    if ([alert runModal] == NSAlertFirstButtonReturn) {
-        [[NSWorkspace sharedWorkspace]
-            openURL:[NSURL URLWithString:ChatGPTDownloadPageURL]];
-    }
-}
-
 - (enum ClaudeInstallResult)downloadClaude {
-    return [self downloadDesktopApp:DesktopDownloadClaude];
-}
-
-- (enum ClaudeInstallResult)downloadChatGPT {
-    return [self downloadDesktopApp:DesktopDownloadChatGPT];
-}
-
-- (enum ClaudeInstallResult)downloadDesktopApp:(DesktopDownloadKind)kind {
     if (self.claudeDownloadTask != nil) {
         return ClaudeInstallCancelled;
     }
 
-    BOOL chatGPT = kind == DesktopDownloadChatGPT;
     char *downloadAuthorization = NULL;
-    char *downloadURL = NULL;
-    NSString *downloadURLString = ChatGPTDiskImageURL;
-    NSString *authorization = nil;
-    if (!chatGPT) {
-        downloadURL = ClaudeDesktopDownloadRequest(&downloadAuthorization);
-        downloadURLString = downloadURL == NULL
-            ? nil
-            : [NSString stringWithUTF8String:downloadURL];
-        authorization = downloadAuthorization == NULL
-            ? nil
-            : [NSString stringWithUTF8String:downloadAuthorization];
-        free(downloadURL);
-        free(downloadAuthorization);
-    }
+    char *downloadURL = ClaudeDesktopDownloadRequest(&downloadAuthorization);
+    NSString *downloadURLString = downloadURL == NULL
+        ? nil
+        : [NSString stringWithUTF8String:downloadURL];
+    NSString *authorization = downloadAuthorization == NULL
+        ? nil
+        : [NSString stringWithUTF8String:downloadAuthorization];
+    free(downloadURL);
+    free(downloadAuthorization);
     NSURL *url = downloadURLString == nil
         ? nil
         : [NSURL URLWithString:downloadURLString];
-    if (url == nil || (!chatGPT && authorization.length == 0)) {
+    if (url == nil || authorization.length == 0) {
         NSError *error = [NSError
             errorWithDomain:@"com.ollama.app"
                        code:3
                    userInfo:@{NSLocalizedDescriptionKey:
-                       chatGPT
-                           ? @"Ollama could not prepare the ChatGPT download."
-                           : @"Ollama could not authenticate the download request."}];
-        if (chatGPT) {
-            [self showChatGPTDownloadFailure:error];
-        } else {
-            [self showClaudeDownloadFailure:error];
-        }
+                       @"Ollama could not authenticate the download request."}];
+        [self showClaudeDownloadFailure:error];
         return ClaudeInstallFailed;
     }
-
-    NSString *appName = chatGPT ? @"ChatGPT" : @"Claude";
 
     self.claudeDownloadAlert = [[NSAlert alloc] init];
     [self.claudeDownloadAlert setAlertStyle:NSAlertStyleInformational];
     [self.claudeDownloadAlert setIcon:ollamaApplicationIcon()];
     [self.claudeDownloadAlert setMessageText:
-        [NSString stringWithFormat:@"Downloading %@", appName]];
+        @"Downloading Claude"];
     [self.claudeDownloadAlert setInformativeText:
-        [NSString stringWithFormat:
-            @"%@ will be installed when the download finishes.", appName]];
+        @"Claude will be installed when the download finishes."];
     [self.claudeDownloadAlert addButtonWithTitle:@"Cancel"];
     self.claudeDownloadProgress = [[NSProgressIndicator alloc]
         initWithFrame:NSMakeRect(0, 0, 260, 12)];
@@ -561,7 +462,6 @@ static NSImage *ollamaApplicationIcon(void) {
     self.claudeDownloadCompleted = NO;
     self.claudeDownloadedInstallerURL = nil;
     self.claudeDownloadError = nil;
-    self.desktopDownloadKind = kind;
     NSURLSessionConfiguration *configuration =
         [NSURLSessionConfiguration ephemeralSessionConfiguration];
     self.claudeDownloadSession = [NSURLSession
@@ -643,20 +543,15 @@ didFinishDownloadingToURL:(NSURL *)location {
             ? (NSHTTPURLResponse *)downloadTask.response
             : nil;
     NSString *host = response.URL.host.lowercaseString;
-    BOOL chatGPT = self.desktopDownloadKind == DesktopDownloadChatGPT;
-    BOOL trustedHost = chatGPT
-        ? [host isEqualToString:@"persistent.oaistatic.com"]
-        : ([host isEqualToString:@"claude.ai"] ||
-           [host hasSuffix:@".claude.ai"]);
+    BOOL trustedHost = [host isEqualToString:@"claude.ai"] ||
+        [host hasSuffix:@".claude.ai"];
     if (response.statusCode != 200 || !trustedHost ||
         ![response.URL.scheme isEqualToString:@"https"]) {
         error = [NSError
             errorWithDomain:@"com.ollama.app"
                        code:1
                    userInfo:@{NSLocalizedDescriptionKey:
-                       chatGPT
-                           ? @"ChatGPT returned an invalid download response."
-                           : @"Claude returned an invalid download response."}];
+                       @"Claude returned an invalid download response."}];
     }
 
     if (error == nil) {
@@ -668,15 +563,13 @@ didFinishDownloadingToURL:(NSURL *)location {
                 errorWithDomain:@"com.ollama.app"
                        code:2
                    userInfo:@{NSLocalizedDescriptionKey:
-                           chatGPT
-                               ? @"ChatGPT returned an incomplete download."
-                               : @"Claude returned an incomplete download."}];
+                           @"Claude returned an incomplete download."}];
         }
     }
 
     if (error == nil) {
         NSString *fileName = [NSString
-            stringWithFormat:chatGPT ? @"ChatGPT-%@.dmg" : @"Claude-%@.zip",
+            stringWithFormat:@"Claude-%@.zip",
                              [NSUUID UUID].UUIDString];
         NSURL *installerURL = [NSURL fileURLWithPath:
             [NSTemporaryDirectory() stringByAppendingPathComponent:fileName]];
@@ -709,8 +602,6 @@ didCompleteWithError:(NSError *)error {
 
 - (enum ClaudeInstallResult)finishDesktopDownload {
     BOOL cancelled = self.claudeDownloadCancelled;
-    BOOL chatGPT = self.desktopDownloadKind == DesktopDownloadChatGPT;
-    NSString *appName = chatGPT ? @"ChatGPT" : @"Claude";
 
     [self.claudeDownloadProgress stopAnimation:nil];
     [self.claudeDownloadAlert.window orderOut:nil];
@@ -725,7 +616,6 @@ didCompleteWithError:(NSError *)error {
         self.claudeDownloadedInstallerURL = nil;
         self.claudeDownloadCancelled = NO;
         self.claudeDownloadCompleted = NO;
-        self.desktopDownloadKind = DesktopDownloadNone;
         return ClaudeInstallCancelled;
     }
     if (self.claudeDownloadError != nil ||
@@ -735,88 +625,37 @@ didCompleteWithError:(NSError *)error {
                 errorWithDomain:@"com.ollama.app"
                            code:3
                        userInfo:@{NSLocalizedDescriptionKey:
-                           chatGPT
-                               ? @"The ChatGPT installer was not downloaded."
-                               : @"The Claude installer was not downloaded."}];
+                           @"The Claude installer was not downloaded."}];
         }
-        if (chatGPT) {
-            [self showChatGPTDownloadFailure:self.claudeDownloadError];
-        } else {
-            [self showClaudeDownloadFailure:self.claudeDownloadError];
-        }
+        [self showClaudeDownloadFailure:self.claudeDownloadError];
         self.claudeDownloadError = nil;
         self.claudeDownloadedInstallerURL = nil;
         self.claudeDownloadCancelled = NO;
         self.claudeDownloadCompleted = NO;
-        self.desktopDownloadKind = DesktopDownloadNone;
         return ClaudeInstallFailed;
     }
-    BOOL installed = NO;
-    if (chatGPT) {
-        NSAlert *installAlert = [[NSAlert alloc] init];
-        [installAlert setAlertStyle:NSAlertStyleInformational];
-        [installAlert setIcon:ollamaApplicationIcon()];
-        [installAlert setMessageText:@"Installing ChatGPT"];
-        [installAlert setInformativeText:
-            @"Ollama is verifying and copying the ChatGPT app."];
-        NSButton *installingButton =
-            [installAlert addButtonWithTitle:@"Installing…"];
-        [installingButton setEnabled:NO];
-        NSProgressIndicator *installProgress = [[NSProgressIndicator alloc]
-            initWithFrame:NSMakeRect(0, 0, 260, 12)];
-        [installProgress setStyle:NSProgressIndicatorStyleBar];
-        [installProgress setIndeterminate:YES];
-        [installProgress startAnimation:nil];
-        [installAlert setAccessoryView:installProgress];
-
-        NSString *installerPath =
-            [self.claudeDownloadedInstallerURL.path copy];
-        __block BOOL backgroundInstalled = NO;
-        dispatch_async(
-            dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                backgroundInstalled = InstallCodexDesktopDiskImage(
-                    installerPath.fileSystemRepresentation);
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [NSApp abortModal];
-                });
-            });
-        [NSApp activateIgnoringOtherApps:YES];
-        [installAlert runModal];
-        installed = backgroundInstalled;
-        [installProgress stopAnimation:nil];
-        [installAlert.window orderOut:nil];
-    } else {
-        installed = InstallClaudeDesktopArchive(
-            self.claudeDownloadedInstallerURL.fileSystemRepresentation);
-    }
+    BOOL installed = InstallClaudeDesktopArchive(
+        self.claudeDownloadedInstallerURL.fileSystemRepresentation);
     NSError *removeError = nil;
     [[NSFileManager defaultManager]
         removeItemAtURL:self.claudeDownloadedInstallerURL
                   error:&removeError];
     if (removeError != nil) {
-        appLogInfo([NSString stringWithFormat:chatGPT
-            ? @"Unable to remove downloaded ChatGPT installer: %@"
-            : @"Unable to remove downloaded Claude archive: %@",
-            removeError]);
+        appLogInfo([NSString stringWithFormat:
+            @"Unable to remove downloaded Claude archive: %@", removeError]);
     }
     if (!installed) {
         NSError *installError = [NSError
             errorWithDomain:@"com.ollama.app"
                        code:4
                    userInfo:@{NSLocalizedDescriptionKey:
-                       [NSString stringWithFormat:
-                           @"%@ could not be installed.", appName]}];
-        if (chatGPT) {
-            [self showChatGPTInstallFailure:installError];
-        } else {
-            [self showClaudeInstallFailure:installError];
-        }
+                       @"Claude could not be installed."}];
+        [self showClaudeInstallFailure:installError];
     }
     self.claudeDownloadError = nil;
     self.claudeDownloadedInstallerURL = nil;
     self.claudeDownloadCancelled = NO;
     self.claudeDownloadCompleted = NO;
-    self.desktopDownloadKind = DesktopDownloadNone;
     return installed ? ClaudeInstallerOpened : ClaudeInstallFailed;
 }
 
@@ -1535,21 +1374,6 @@ enum ClaudeInstallResult installClaudeDesktop(void) {
     return result;
 }
 
-enum ClaudeInstallResult installCodexDesktop(void) {
-    __block enum ClaudeInstallResult result = ClaudeInstallFailed;
-    void (^install)(void) = ^{
-        if (appDelegate != nil) {
-            result = [appDelegate downloadChatGPT];
-        }
-    };
-    if ([NSThread isMainThread]) {
-        install();
-    } else {
-        dispatch_sync(dispatch_get_main_queue(), install);
-    }
-    return result;
-}
-
 void quit() {
     dispatch_async(dispatch_get_main_queue(), ^{
       [appDelegate quit];
@@ -1577,7 +1401,7 @@ void unregisterSelfFromLoginItem() {
 }
 
 // confirmAlert asks the person to confirm what the page asks, with the
-// app's wording for restarting Claude Desktop and ChatGPT.
+// app's wording for restarting Claude Desktop.
 bool confirmAlert(const char *text) {
     NSString *message = [NSString stringWithUTF8String:text];
     NSAlert *alert = [[NSAlert alloc] init];
@@ -1594,12 +1418,6 @@ bool confirmAlert(const char *text) {
         [alert setInformativeText:
             @"Claude Desktop must restart to remove Ollama. Any running task will stop."];
         [alert addButtonWithTitle:@"Restart Claude Desktop"];
-    } else if ([message hasPrefix:@"Restart ChatGPT to add Ollama models?"]) {
-        configureChatGPTRestartAlert(alert, ChatGPTRestartActionAddModels);
-    } else if ([message hasPrefix:@"Restart ChatGPT to update Ollama models?"]) {
-        configureChatGPTRestartAlert(alert, ChatGPTRestartActionUpdateModels);
-    } else if ([message hasPrefix:@"Restart ChatGPT to remove Ollama models?"]) {
-        configureChatGPTRestartAlert(alert, ChatGPTRestartActionRemoveModels);
     } else {
         [alert setMessageText:message];
         [alert addButtonWithTitle:@"Confirm"];

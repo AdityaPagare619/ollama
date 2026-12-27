@@ -7,7 +7,6 @@ import type {
   AppList,
   AppState,
   Block,
-  ChatGPT,
   Claude,
   Event,
   Model,
@@ -383,7 +382,6 @@ const loaders = {
   here: () => call<Model[]>("model.here"),
   apps: () => call<AppList>("apps.list"),
   claude: () => call<Claude>("apps.state", { app: "claude", catalog: true }),
-  chatgpt: () => call<ChatGPT>("apps.state", { app: "chatgpt", catalog: true }),
 };
 type Kept = {
   ollama: Ollama;
@@ -391,7 +389,6 @@ type Kept = {
   here: Model[];
   apps: AppList;
   claude: Claude;
-  chatgpt: ChatGPT;
 };
 const kept: Partial<Kept> = {};
 // failed is what went wrong the last time one of them was looked at.
@@ -450,7 +447,7 @@ export function useKept<K extends keyof Kept>(
 
 async function prefetch(app: AppState) {
   const keys: (keyof Kept)[] = ["ollama", "apps"];
-  if (app.host.apps) keys.push("claude", "chatgpt");
+  if (app.host.apps) keys.push("claude");
   for (const key of keys) refresh(key).catch(() => {});
   refreshAccount();
   // Ollama may still be starting, with the app. Until it's up there's no
