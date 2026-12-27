@@ -1586,6 +1586,17 @@ func TestGatewayRejectsUnknownModel(t *testing.T) {
 	if _, err := p.modelForClaudeID("claude-future"); err == nil || !strings.Contains(err.Error(), "unknown Claude model") {
 		t.Fatalf("error = %v, want unknown Claude model", err)
 	}
+
+	// The only model there is stands in for all of Claude's, and nothing else.
+	p.models = MapClaudeDesktopModels(nil, map[string]string{"claude-sonnet-5": "qwen4"})
+	for _, route := range ClaudeDesktopRoutes() {
+		if m, err := p.modelForClaudeID(route.ID); err != nil || m.OllamaModel != "qwen4" {
+			t.Errorf("%s = %q, %v, want qwen4", route.ID, m.OllamaModel, err)
+		}
+	}
+	if _, err := p.modelForClaudeID("claude-future"); err == nil {
+		t.Error("an unknown model was let through")
+	}
 }
 
 func TestGatewayAllowsVisionForSupportedModel(t *testing.T) {

@@ -140,6 +140,12 @@ static UNUserNotificationCenter *noticeCenter(void) {
         }
     }
 }
+
+// The button macOS shows beside selected text comes from this, whatever
+// writingToolsBehavior says.
+- (BOOL)allowsWritingToolsAffordance {
+    return NO;
+}
 @end
 
 @interface PageWindow : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate,

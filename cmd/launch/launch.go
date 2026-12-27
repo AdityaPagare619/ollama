@@ -488,7 +488,11 @@ func LaunchIntegration(ctx context.Context, req IntegrationLaunchRequest) error 
 	if _, ok := runner.(*ClaudeDesktop); ok {
 		restorePolicy := withLaunchConfirmPolicy(policy.confirmPolicy())
 		defer restorePolicy()
-		return launchClaudeDesktop(req)
+		c, _, err := prepareIntegrationLaunch(name, policy)
+		if err != nil {
+			return err
+		}
+		return c.launchClaudeDesktop(ctx, req)
 	}
 	if pi, ok := runner.(*Pi); ok {
 		restorePolicy := withLaunchConfirmPolicy(policy.confirmPolicy())
@@ -1111,22 +1115,22 @@ func (c *launcherClient) latestAccountState() *AccountState {
 	return c.accountState
 }
 
-func (c *launcherClient) selectSingleModelWithSelectorReady(ctx context.Context, title, current string, selector SingleSelector, ensureReady bool, label, commandName string) (string, error) {
+func (c *launcherClient) selectSingleModelWithSelectorReady(ctx context.Context, title, current string, selector SingleSelector, ensureReady bool, label, commandName string, first ...SelectionItem) (string, error) {
 	if selector == nil && DefaultSingleSelectorWithUpdates == nil {
 		return "", fmt.Errorf("no selector configured")
 	}
 
 	items, _, err := c.loadSelectableModels(ctx, nil, current, "no models available, run 'ollama pull <model>' first")
-	if err != nil {
+	if err != nil && len(first) == 0 {
 		return "", err
 	}
 
 	previous := current
 	for {
 		accountState := c.latestAccountState()
-		selectionItems := SelectionItemsWithAccountState(items, accountState)
+		selectionItems := append(slices.Clone(first), SelectionItemsWithAccountState(items, accountState)...)
 		var updates <-chan []SelectionItem
-		if DefaultSingleSelectorWithUpdates != nil {
+		if DefaultSingleSelectorWithUpdates != nil && len(first) == 0 {
 			updates = c.selectionItemUpdates(ctx, items, accountState)
 		}
 		selected, err := runSingleSelector(title, selectionItems, current, updates, selector)
@@ -1135,6 +1139,9 @@ func (c *launcherClient) selectSingleModelWithSelectorReady(ctx context.Context,
 		}
 		if selected == "" {
 			return "", ErrCancelled
+		}
+		if slices.ContainsFunc(first, func(i SelectionItem) bool { return i.Name == selected }) {
+			return selected, nil
 		}
 		if ensureReady {
 			if selected != previous {

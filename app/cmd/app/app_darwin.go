@@ -609,9 +609,9 @@ func reloadClaudeAppProxy() error {
 	claudeLifecycleMu.Lock()
 	defer claudeLifecycleMu.Unlock()
 	claudeProxyMu.Lock()
-	gateway := claudeAppProxy
+	gateway, chosen := claudeAppProxy, claudeModelSource == "user"
 	claudeProxyMu.Unlock()
-	if want := launch.ClaudeDesktopModelMappings(); gateway != nil && len(want) > 0 && !maps.Equal(proxy.ClaudeDesktopMappings(gateway.Models()), want) {
+	if want := launch.ClaudeDesktopModelMappings(); gateway != nil && (len(want) == 0 && chosen || len(want) > 0 && !maps.Equal(proxy.ClaudeDesktopMappings(gateway.Models()), want)) {
 		stopClaudeAppProxy()
 	}
 	return startClaudeAppProxy()

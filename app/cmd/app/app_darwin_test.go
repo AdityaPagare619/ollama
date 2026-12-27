@@ -1739,6 +1739,17 @@ func TestClaudeGatewayStartupWithLocalSelectionSkipsCloudLookups(t *testing.T) {
 			t.Fatalf("models once %s is chosen = %+v", model, models)
 		}
 	}
+
+	// Taking the choice back brings the recommended ones.
+	if err := launch.RestoreClaudeDesktopModels(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloadClaudeAppProxy(); err != nil {
+		t.Fatal(err)
+	}
+	if models := activeClaudeDesktopModels(); loaderCalls == 0 || slices.ContainsFunc(models, func(m proxy.ClaudeDesktopModel) bool { return m.OllamaModel == "llama4" }) {
+		t.Fatalf("models once none is chosen = %+v", models)
+	}
 }
 
 func TestClaudeGatewayRejectsOllamaHostPortConflict(t *testing.T) {

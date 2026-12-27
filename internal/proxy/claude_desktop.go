@@ -738,6 +738,10 @@ func claudeDesktopModelForID(models []ClaudeDesktopModel, id string) (ClaudeDesk
 			return model, nil
 		}
 	}
+	// With only one model, it stands in for the rest of Claude's too.
+	if len(models) == 1 && isClaudeDesktopRouteID(id) {
+		return models[0], nil
+	}
 	return ClaudeDesktopModel{}, fmt.Errorf("unknown Claude model %q", id)
 }
 

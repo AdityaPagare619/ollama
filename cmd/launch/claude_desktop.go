@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"os/exec"
@@ -457,17 +458,34 @@ func claudeDesktopRestoreSupported() error {
 	return errors.New("Claude Desktop restore is only supported on macOS and Windows")
 }
 
-// launchClaudeDesktop connects Claude Desktop to Ollama and opens it. With a
-// model, Claude has only that one; or else the ones it had, or the recommended.
-func launchClaudeDesktop(req IntegrationLaunchRequest) error {
-	c := &ClaudeDesktop{}
+// Choices for Claude Desktop that aren't a model.
+const (
+	claudeDesktopPicks = "Ollama's picks"
+	claudeDesktopKeep  = "The models you have now"
+)
+
+// launchClaudeDesktop connects Claude Desktop to Ollama and opens it, with a
+// model for all it does, or with one ollama.com recommends for each of Claude's.
+func (c *launcherClient) launchClaudeDesktop(ctx context.Context, req IntegrationLaunchRequest) error {
+	claude := &ClaudeDesktop{}
 	if len(req.ExtraArgs) > 0 {
 		return errors.New("claude-desktop does not accept extra arguments")
 	}
-	if err := EnsureIntegrationInstalled(claudeDesktopIntegrationName, c); err != nil {
+	if err := EnsureIntegrationInstalled(claudeDesktopIntegrationName, claude); err != nil {
 		return err
 	}
-	running, err := claudeDesktopIsRunning(context.Background())
+	had, hadFor := ClaudeDesktopModels(), ClaudeDesktopModelMappings()
+	model, err := c.chooseClaudeDesktopModel(ctx, req.ModelOverride, had)
+	if err != nil {
+		return err
+	}
+	only := map[string]string{claudeDesktopModelRoute: model}
+	chosen := model != claudeDesktopPicks && model != claudeDesktopKeep
+	if chosen && len(proxy.MapClaudeDesktopModels(nil, only)) == 0 {
+		return fmt.Errorf("Claude Desktop can't use %q", model)
+	}
+
+	running, err := claudeDesktopIsRunning(ctx)
 	if err != nil {
 		return fmt.Errorf("check whether Claude Desktop is running: %w", err)
 	}
@@ -476,60 +494,74 @@ func launchClaudeDesktop(req IntegrationLaunchRequest) error {
 			return err
 		}
 	}
-	if err := startClaudeDesktopGateway(req.ModelOverride); err != nil {
+	if chosen {
+		err = SaveClaudeDesktopModelMappings(only)
+	} else if model == claudeDesktopPicks {
+		// The defaults, Auto mode included.
+		err = errors.Join(RestoreClaudeDesktopModels(nil), SaveClaudeDesktopAutoMode(true))
+	}
+	if err != nil {
+		return err
+	}
+	has := ClaudeDesktopModels()
+	if err := startClaudeDesktopGateway(!slices.Equal(had, has) || !maps.Equal(hadFor, ClaudeDesktopModelMappings())); err != nil {
 		return err
 	}
 	autoMode, err := claudeDesktopAutoModePreference()
 	if err != nil {
 		return err
 	}
-	// Only cloud models can do Auto mode. The recommended ones are.
-	if mapped := ClaudeDesktopModels(); len(mapped) > 0 {
-		autoMode = autoMode && slices.ContainsFunc(mapped, isCloudModelName)
+	// Only cloud models can do Auto mode. Ollama's picks are.
+	if len(has) > 0 {
+		autoMode = autoMode && slices.ContainsFunc(has, isCloudModelName)
 	}
-	if err := c.SetInstalledFromDesktopWithAutoMode(true, true, autoMode); err != nil {
+	if err := claude.SetInstalledFromDesktopWithAutoMode(true, true, autoMode); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "\n%s Keep Ollama open while you use it.\n%s\n", claudeDesktopSuccessMessage, claudeDesktopRestoreMessage)
 	return nil
 }
 
-// startClaudeDesktopGateway has the Ollama app start the gateway Claude talks
-// to, with model if there is one, and waits for it.
-func startClaudeDesktopGateway(model string) error {
-	ready := ensureClaudeDesktopGateway
+// chooseClaudeDesktopModel asks for a model, unless there's one or nobody to
+// ask, when Claude keeps those it had.
+func (c *launcherClient) chooseClaudeDesktopModel(ctx context.Context, model string, had []string) (string, error) {
 	if model != "" {
-		mapping := map[string]string{claudeDesktopModelRoute: model}
-		want := proxy.MapClaudeDesktopModels(nil, mapping)
-		if len(want) == 0 {
-			return fmt.Errorf("Claude Desktop can't use %q", model)
-		}
-		if err := SaveClaudeDesktopModelMappings(mapping); err != nil {
-			return err
-		}
-		ready = func() error {
-			models := claudeDesktopCatalog()
-			if len(models) != 1 || models[0].DisplayName != want[0].DisplayName {
-				return errors.New("the gateway doesn't have the model yet")
-			}
-			return nil
-		}
+		return model, c.ensureModelsReadyFor(ctx, []string{model}, "Claude Desktop", claudeDesktopIntegrationName)
 	}
-	if ready() == nil {
+	picks := SelectionItem{Name: claudeDesktopPicks, Description: "A different cloud model for each Claude model", Recommended: true}
+	first, current := []SelectionItem{picks}, claudeDesktopPicks
+	if len(had) == 1 {
+		current = had[0]
+	} else if len(had) > 1 {
+		current = claudeDesktopKeep
+		first = []SelectionItem{{Name: claudeDesktopKeep, Description: strings.Join(dedupeModelList(had), ", "), Recommended: true}, picks}
+	}
+	if !isInteractiveSession() {
+		if len(had) > 0 {
+			return claudeDesktopKeep, nil
+		}
+		return claudeDesktopPicks, nil
+	}
+	return c.selectSingleModelWithSelectorReady(ctx, "Select model for Claude Desktop:", current, DefaultSingleSelector, true, "Claude Desktop", claudeDesktopIntegrationName, first...)
+}
+
+// startClaudeDesktopGateway has the Ollama app start the gateway Claude talks
+// to, or start it again if the models changed, and waits for it.
+func startClaudeDesktopGateway(changed bool) error {
+	before := claudeDesktopCatalog()
+	if before != nil && !changed {
 		return nil
 	}
 	if err := claudeDesktopAskGateway(); err != nil {
 		return fmt.Errorf("open the Ollama app and try again: %w", err)
 	}
-	for deadline := time.Now().Add(claudeDesktopGatewayWait); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
-		if ready() == nil {
+	for asked := time.Now(); time.Since(asked) < claudeDesktopGatewayWait; time.Sleep(200 * time.Millisecond) {
+		// What's recommended may be just what it had.
+		if now := claudeDesktopCatalog(); now != nil && (!slices.Equal(now, before) || time.Since(asked) > claudeDesktopGatewayWait/4) {
 			return nil
 		}
 	}
-	if model != "" {
-		return fmt.Errorf("Ollama couldn't connect Claude Desktop to %s. Check that it's downloaded, or that you're signed in if it's a cloud model", model)
-	}
-	return errors.New("Ollama couldn't connect Claude Desktop. Sign in with 'ollama signin', or choose a model you have with --model")
+	return errors.New("Ollama couldn't connect Claude Desktop. Check that the Ollama app is open, and that you're signed in for cloud models with 'ollama signin'")
 }
 
 func ensureClaudeDesktopGateway() error {
