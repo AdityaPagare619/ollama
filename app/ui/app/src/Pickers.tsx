@@ -755,8 +755,9 @@ function useUsage(chat: Summary | undefined, shown: boolean) {
   return model === chat?.model ? { ...last, ...chat?.context } : last;
 }
 
-// ContextMenu is how full the model's window is, once a chat has begun, as a
-// ring that fills, and darkens as it nears full. It opens to what fills it.
+// ContextMenu is how full the model's window is, once there's something in it, as
+// a ring that fills, and darkens as it nears full. It opens to what fills it. Its
+// place is kept until then, so nothing moves as it comes.
 export function ContextMenu() {
   const chat = useStore((s) => (blank(s) ? undefined : s.open?.chat));
   const model = useStore((s) => s.app?.prefs.model);
@@ -776,7 +777,7 @@ export function ContextMenu() {
         aria-label="Context"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className={`${look(open)} shrink-0 gap-1.5 !px-1.5`}
+        className={`${look(open)} shrink-0 gap-1.5 !px-1.5 ${usage?.used ? "" : "invisible"}`}
       >
         <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden>
           <circle
