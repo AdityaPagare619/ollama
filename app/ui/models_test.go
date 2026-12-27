@@ -154,13 +154,13 @@ func TestCleanName(t *testing.T) {
 		"Title: **Fixing the checkout bug**":       "Fixing the checkout bug",
 		"The newest is **v0.40.25**, with `tools`": "The newest is v0.40.25, with tools",
 		"  ": "",
-		"{\n  \"title\": \"Lisbon in spring\"\n}":         "Lisbon in spring",
-		"```json\n{\"title\": \"Lisbon in spring\"}\n```": "Lisbon in spring",
-		"{\"title\": \"A long weekend in Lisb":            "A long weekend in Lisb",
-		"```\nLisbon in spring\n```":                      "Lisbon in spring",
-		"{\n}":                                            "",
-		"None\n\nWait, let me reconsider":                 "None",
-		strings.Repeat("word ", 20):                       strings.TrimSpace(strings.Repeat("word ", 20))[:48],
+		"{\n  \"title\": \"Lisbon in spring\"\n}":                         "Lisbon in spring",
+		"```json\n{\"title\": \"Lisbon in spring\"}\n```":                 "Lisbon in spring",
+		"{\"title\": \"A long weekend in Lisb":                            "A long weekend in Lisb",
+		"```\nLisbon in spring\n```":                                      "Lisbon in spring",
+		"{\n}":                                                            "",
+		"None\n\nWait, let me reconsider":                                 "None",
+		"I need to respond to the user. They said they don't have either": "",
 	} {
 		if got := cleanName(in); got != want {
 			t.Errorf("cleanName(%q) = %q, want %q", in, got, want)

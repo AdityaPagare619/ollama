@@ -52,6 +52,7 @@ func TestSentenceCase(t *testing.T) {
 		{"Plan A Trip To Lisbon", "User: plan a trip to Lisbon for me", "Plan a trip to Lisbon"},
 		{"Llamas HTML Page Created", "User: make an html page about llamas", "Llamas HTML page created"},
 		{"Hello Sam", "User: hi", "Hello Sam"},
+		{"What I Do When I'm Bored", "User: what do i do when i'm bored", "What I do when I'm bored"},
 		{"Fix the cart total", "User: Fix The Cart", "Fix the cart total"},
 		{"Set Up iPhone Backup", "User: set up my iPhone backup", "Set up iPhone backup"},
 		{"Plan a Trip to Lisbon", "User: plan a trip to Lisbon", "Plan a trip to Lisbon"},

@@ -87,27 +87,30 @@ func (s *Server) nameChat(id string) {
 		model = s.prefs(ctx).Model
 	}
 	// A model that thinks thinks as little as it can, and has room to.
-	think, room := &api.ThinkValue{Value: false}, 24
+	think, room := &api.ThinkValue{Value: false}, 48
 	if levels := efforts(ctx, s.Client, model).Levels; !slices.Contains(levels, "off") {
 		think, room = &api.ThinkValue{Value: levels[0]}, 400
 	}
 	stream := false
 	var out strings.Builder
+	var why string
 	err := s.Client.Chat(ctx, &api.ChatRequest{
 		Model: model,
 		Messages: []api.Message{
 			{Role: "system", Content: namePrompt},
-			{Role: "user", Content: said},
+			// On its own, some models would answer it.
+			{Role: "user", Content: "<conversation>\n" + said + "\n</conversation>\n\nReply with only its title, or none."},
 		},
 		Stream:  &stream,
 		Think:   think,
 		Options: map[string]any{"num_predict": room, "temperature": 0.2},
 	}, func(r api.ChatResponse) error {
 		out.WriteString(r.Message.Content)
+		why = r.DoneReason
 		return nil
 	})
-	if err != nil {
-		slog.Debug("couldn't name a chat", "error", err)
+	if err != nil || why == "length" {
+		slog.Debug("couldn't name a chat", "error", err, "reason", why)
 		return
 	}
 	if t := sentenceCase(cleanName(out.String()), said); t != "" && !strings.EqualFold(t, "none") {
@@ -138,7 +141,8 @@ func recent(blocks []Block, n int) string {
 var inJSON = regexp.MustCompile(`^[^{]{0,10}\{\s*"\w+"\s*:\s*"([^"\n]+)`)
 
 // cleanName is a model's title as the list shows it: one line, without
-// quotes, a label, or a period, or nothing if it has no words.
+// quotes, a label, or a period, or nothing if it has no words, or so many it's
+// something else the model wrote.
 func cleanName(s string) string {
 	const marks = "\"'“”‘’*#.`"
 	s = strings.TrimSpace(s)
@@ -154,11 +158,14 @@ func cleanName(s string) string {
 		s = strings.Trim(strings.TrimSpace(rest), marks)
 	}
 	s = strings.TrimSpace(strings.NewReplacer("**", "", "`", "").Replace(s))
-	if len([]rune(s)) > 48 {
-		s = string([]rune(s)[:48])
+	if len([]rune(s)) > 60 {
+		return ""
 	}
 	return s
 }
+
+// pronoun is a word that's always a capital: I, or I'm.
+var pronoun = regexp.MustCompile(`^I\b`)
 
 // sentenceCase writes a title a model gave in Title Case as the app's titles
 // are, with a capital only on the first word and on names: "Eggs Added To
@@ -172,7 +179,7 @@ func sentenceCase(title, said string) string {
 	}
 	titled := func(w string) bool {
 		r := []rune(w)
-		return unicode.IsUpper(r[0]) && strings.ToLower(string(r[1:])) == string(r[1:])
+		return unicode.IsUpper(r[0]) && strings.ToLower(string(r[1:])) == string(r[1:]) && !pronoun.MatchString(w)
 	}
 	if n := len(slices.DeleteFunc(slices.Clone(words[1:]), func(w string) bool { return !titled(w) })); n < 2 {
 		return title

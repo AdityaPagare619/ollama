@@ -82,11 +82,13 @@ func (m *model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, `{"model":"fake","done":true}`)
 		return
 	case req.Messages[0].Content == namePrompt:
-		name := `\"Title: Saying hello.\"`
-		if !strings.Contains(req.Messages[1].Content, "again") {
+		name, why := `\"Title: Saying hello.\"`, "stop"
+		if said := req.Messages[1].Content; strings.Contains(said, "ramble") {
+			name, why = "I need to respond", "length"
+		} else if !strings.Contains(said, "again") {
 			name = "None."
 		}
-		fmt.Fprintf(w, `{"model":"fake","message":{"role":"assistant","content":"%s"},"done":true}`+"\n", name)
+		fmt.Fprintf(w, `{"model":"fake","message":{"role":"assistant","content":"%s"},"done":true,"done_reason":"%s"}`+"\n", name, why)
 		return
 	}
 	data, _ := json.Marshal(req)
@@ -458,8 +460,8 @@ func TestIncognito(t *testing.T) {
 }
 
 // TestNames checks a chat keeps the person's words while they've only said
-// hello, that its model names it once there's more to it, and only once, and
-// never once the person has.
+// hello, or its model was cut off naming it, that its model names it once
+// there's more to it, and only once, and never once the person has.
 func TestNames(t *testing.T) {
 	ts := httptest.NewServer(&model{})
 	defer ts.Close()
@@ -470,12 +472,15 @@ func TestNames(t *testing.T) {
 		return handle[Snapshot](t, s, "chat.open", map[string]string{"id": id}).Chat.Title
 	}
 
-	chat := handle[Summary](t, s, "chat.new", nil)
-	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "hi"})
-	waitDone(t, s, chat.ID)
-	s.nameChat(chat.ID)
-	if got := title(chat.ID); got != "hi" {
-		t.Errorf("title = %q, want hi", got)
+	var chat Summary
+	for _, said := range []string{"ramble", "hi"} {
+		chat = handle[Summary](t, s, "chat.new", nil)
+		handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": said})
+		waitDone(t, s, chat.ID)
+		s.nameChat(chat.ID)
+		if got := title(chat.ID); got != said {
+			t.Errorf("title = %q, want %s", got, said)
+		}
 	}
 
 	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "and again"})
