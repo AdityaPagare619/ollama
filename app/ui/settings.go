@@ -66,13 +66,6 @@ func (s *Server) auto(ctx context.Context, model string) bool {
 // model saved, it suggests one this computer runs well.
 func (s *Server) prefs(ctx context.Context) Prefs {
 	p := s.saved()
-	// With cloud off, a cloud model can't run, so chats use one here until
-	// it's back on.
-	if catalog.IsCloud(p.Model) {
-		if disabled, _, err := s.Store.CloudStatus(); err == nil && disabled {
-			p.Model = cmp.Or(s.here(ctx), p.Model)
-		}
-	}
 	if p.Model == "" {
 		p.Model = "gemma4:12b"
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -81,6 +74,13 @@ func (s *Server) prefs(ctx context.Context) Prefs {
 			if m, ok := c.Suggested(); ok {
 				p.Model = m.Name
 			}
+		}
+	}
+	// With cloud off, a cloud model can't run, so chats use one here until
+	// it's back on.
+	if catalog.IsCloud(p.Model) {
+		if disabled, _, err := s.Store.CloudStatus(); err == nil && disabled {
+			p.Model = cmp.Or(s.here(ctx), p.Model)
 		}
 	}
 	return p

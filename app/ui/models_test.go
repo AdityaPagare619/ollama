@@ -252,3 +252,31 @@ func TestModelGone(t *testing.T) {
 		t.Error("it's missing after its download")
 	}
 }
+
+// With cloud off, the first model someone gets is one here, though one in the
+// cloud would suit the computer better.
+func TestFirstModelWithoutCloud(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/tags":
+			fmt.Fprint(w, `{"models":[{"name":"tiny:latest","size":2000000000}]}`)
+		case "/api/experimental/run-picker":
+			fmt.Fprint(w, `{"vram":3000000000}`)
+		case "/api/experimental/model-recommendations":
+			fmt.Fprint(w, `{"recommendations":[{"model":"glm-5.4:cloud"},{"model":"big","vram_bytes":12000000000}]}`)
+		}
+	}))
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	s := newServer(t, filepath.Join(t.TempDir(), "db.sqlite"))
+	defer s.Close()
+	settings, _ := s.Store.Settings()
+	settings.SelectedModel = ""
+	s.Store.SetSettings(settings)
+	for off, want := range map[string]string{"": "glm-5.4:cloud", "1": "tiny"} {
+		t.Setenv("OLLAMA_NO_CLOUD", off)
+		if got := s.prefs(t.Context()).Model; got != want {
+			t.Errorf("with OLLAMA_NO_CLOUD=%s, the model = %q, want %q", off, got, want)
+		}
+	}
+}
