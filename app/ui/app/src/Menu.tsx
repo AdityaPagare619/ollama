@@ -127,6 +127,10 @@ export function Rule() {
   return <div className="mx-2.5 my-1 h-px shrink-0 bg-line" />;
 }
 
+// mark is the end of a row, as wide for a number as for a check or an arrow, so
+// they line up down the menu.
+const mark = "inline-flex min-w-3.5 items-center justify-center";
+
 // Row is one row of a menu. A row with a submenu is open while its submenu
 // shows, by it. In a menu the keyboard goes through too, one row at a time is
 // selected, rather than the one under the pointer.
@@ -183,12 +187,20 @@ export function Row({
         className={`ml-auto inline-flex items-center gap-2 pl-5 text-[13.5px] ${checked ? "text-accent" : "text-subtle"}`}
       >
         {value && <span className="text-muted">{value}</span>}
-        {checked ? (
-          <Icon name="checkmark" size={12} weight="medium" />
-        ) : (
-          hotkey && <span>{hotkey}</span>
+        {(checked || hotkey) && (
+          <span className={mark}>
+            {checked ? (
+              <Icon name="checkmark" size={12} weight="medium" />
+            ) : (
+              hotkey
+            )}
+          </span>
         )}
-        {more && <Icon name="chevron.right" size={11} weight="semibold" />}
+        {more && (
+          <span className={mark}>
+            <Icon name="chevron.right" size={11} weight="semibold" />
+          </span>
+        )}
         {children}
       </span>
     </>
