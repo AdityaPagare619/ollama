@@ -208,7 +208,7 @@ export function Composer({
     return () => window.removeEventListener("keydown", type);
   }, [open?.chat.id]);
 
-  const submit = async (what = text) => {
+  const submit = (what = text) => {
     if (!what.trim() && !files.length) return;
     const said = what.trim();
     if (commands.current?.ran(said)) return;
@@ -216,10 +216,7 @@ export function Composer({
     setText("");
     setFiles([]);
     onSend();
-    if (!(await send(said, undefined, attached))) {
-      setText((now) => now || said);
-      setFiles((now) => (now.length ? now : attached));
-    }
+    send(said, attached);
   };
 
   return (

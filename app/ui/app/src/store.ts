@@ -608,30 +608,32 @@ export function leaveIncognito() {
 // missing says a model runs here, and isn't downloaded yet.
 export const missing = (m: Model) => !m.cloud && !m.installed;
 
-// send sends a message in the chat open, to the model picked as it goes, and
-// says whether it went. Files go by their path, or their data: their small
-// copies are the page's.
-export async function send(
-  text: string,
-  title?: string,
-  files: Outgoing[] = [],
-): Promise<boolean> {
+// sending is the last message on its way. One with a big file takes longer, so
+// the next waits for it.
+let sending: Promise<unknown> = Promise.resolve();
+
+// send sends a message in the chat open, to the model picked as it goes. One
+// that couldn't be sent goes back to the chat's message box. Files go by their
+// path, or their data: their small copies are the page's.
+export async function send(text: string, files: Outgoing[] = []) {
   const id = state.open?.chat.id;
-  if (!id || (!text.trim() && !files.length)) return false;
+  if (!id || (!text.trim() && !files.length)) return;
   const { model, effort } = state.app?.prefs ?? {};
-  try {
-    await call("chat.send", {
+  const sent = sending.then(() =>
+    call("chat.send", {
       id,
       model,
       effort,
       text,
-      title,
       files: files.map(({ name, path, data }) => ({ name, path, data })),
-    });
-    return true;
+    }),
+  );
+  sending = sent.catch(() => {});
+  try {
+    await sent;
   } catch (err) {
     toast(err);
-    return false;
+    putBack(id, [{ text, files }]);
   }
 }
 
