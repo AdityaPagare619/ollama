@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
@@ -31,8 +29,6 @@ const (
 	claudeDesktopSuccessMessage  = "Claude Desktop profile changed to Ollama."
 	claudeDesktopRestoreMessage  = "To restore the usual Claude profile, run: ollama launch claude-desktop --restore"
 	claudeDesktopRestoredMessage = "Claude Desktop restored to the usual Claude profile."
-	// claudeDesktopModelRoute is the Claude model that --model stands in for.
-	claudeDesktopModelRoute = "claude-sonnet-5"
 )
 
 // Cowork needs unrestricted egress for user-configured plugins and MCP servers.
@@ -51,8 +47,6 @@ var (
 	claudeDesktopGlob           = filepath.Glob
 	claudeDesktopProbeGateway   = proxy.ProbeClaudeDesktop
 	claudeDesktopFetchCatalog   = proxy.FetchClaudeDesktopCatalog
-	claudeDesktopGatewayWait    = 20 * time.Second
-	claudeDesktopAskGateway     = func() error { return exec.Command("open", "-g", "ollama://claude").Run() }
 )
 
 // ClaudeDesktop configures and launches Claude Desktop in third-party
@@ -456,112 +450,6 @@ func claudeDesktopRestoreSupported() error {
 		return nil
 	}
 	return errors.New("Claude Desktop restore is only supported on macOS and Windows")
-}
-
-// Choices for Claude Desktop that aren't a model.
-const (
-	claudeDesktopPicks = "Ollama's picks"
-	claudeDesktopKeep  = "The models you have now"
-)
-
-// launchClaudeDesktop connects Claude Desktop to Ollama and opens it, with a
-// model for all it does, or with one ollama.com recommends for each of Claude's.
-func (c *launcherClient) launchClaudeDesktop(ctx context.Context, req IntegrationLaunchRequest) error {
-	claude := &ClaudeDesktop{}
-	if len(req.ExtraArgs) > 0 {
-		return errors.New("claude-desktop does not accept extra arguments")
-	}
-	if err := EnsureIntegrationInstalled(claudeDesktopIntegrationName, claude); err != nil {
-		return err
-	}
-	had, hadFor := ClaudeDesktopModels(), ClaudeDesktopModelMappings()
-	model, err := c.chooseClaudeDesktopModel(ctx, req.ModelOverride, had)
-	if err != nil {
-		return err
-	}
-	only := map[string]string{claudeDesktopModelRoute: model}
-	chosen := model != claudeDesktopPicks && model != claudeDesktopKeep
-	if chosen && len(proxy.MapClaudeDesktopModels(nil, only)) == 0 {
-		return fmt.Errorf("Claude Desktop can't use %q", model)
-	}
-
-	running, err := claudeDesktopIsRunning(ctx)
-	if err != nil {
-		return fmt.Errorf("check whether Claude Desktop is running: %w", err)
-	}
-	if running {
-		if ok, err := ConfirmPrompt("Restart Claude Desktop to use Ollama?"); err != nil || !ok {
-			return err
-		}
-	}
-	if chosen {
-		err = SaveClaudeDesktopModelMappings(only)
-	} else if model == claudeDesktopPicks {
-		// The defaults, Auto mode included.
-		err = errors.Join(RestoreClaudeDesktopModels(nil), SaveClaudeDesktopAutoMode(true))
-	}
-	if err != nil {
-		return err
-	}
-	has := ClaudeDesktopModels()
-	if err := startClaudeDesktopGateway(!slices.Equal(had, has) || !maps.Equal(hadFor, ClaudeDesktopModelMappings())); err != nil {
-		return err
-	}
-	autoMode, err := claudeDesktopAutoModePreference()
-	if err != nil {
-		return err
-	}
-	// Only cloud models can do Auto mode. Ollama's picks are.
-	if len(has) > 0 {
-		autoMode = autoMode && slices.ContainsFunc(has, isCloudModelName)
-	}
-	if err := claude.SetInstalledFromDesktopWithAutoMode(true, true, autoMode); err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "\n%s Keep Ollama open while you use it.\n%s\n", claudeDesktopSuccessMessage, claudeDesktopRestoreMessage)
-	return nil
-}
-
-// chooseClaudeDesktopModel asks for a model, unless there's one or nobody to
-// ask, when Claude keeps those it had.
-func (c *launcherClient) chooseClaudeDesktopModel(ctx context.Context, model string, had []string) (string, error) {
-	if model != "" {
-		return model, c.ensureModelsReadyFor(ctx, []string{model}, "Claude Desktop", claudeDesktopIntegrationName)
-	}
-	picks := SelectionItem{Name: claudeDesktopPicks, Description: "A different cloud model for each Claude model", Recommended: true}
-	first, current := []SelectionItem{picks}, claudeDesktopPicks
-	if len(had) == 1 {
-		current = had[0]
-	} else if len(had) > 1 {
-		current = claudeDesktopKeep
-		first = []SelectionItem{{Name: claudeDesktopKeep, Description: strings.Join(dedupeModelList(had), ", "), Recommended: true}, picks}
-	}
-	if !isInteractiveSession() {
-		if len(had) > 0 {
-			return claudeDesktopKeep, nil
-		}
-		return claudeDesktopPicks, nil
-	}
-	return c.selectSingleModelWithSelectorReady(ctx, "Select model for Claude Desktop:", current, DefaultSingleSelector, true, "Claude Desktop", claudeDesktopIntegrationName, first...)
-}
-
-// startClaudeDesktopGateway has the Ollama app start the gateway Claude talks
-// to, or start it again if the models changed, and waits for it.
-func startClaudeDesktopGateway(changed bool) error {
-	before := claudeDesktopCatalog()
-	if before != nil && !changed {
-		return nil
-	}
-	if err := claudeDesktopAskGateway(); err != nil {
-		return fmt.Errorf("open the Ollama app and try again: %w", err)
-	}
-	for asked := time.Now(); time.Since(asked) < claudeDesktopGatewayWait; time.Sleep(200 * time.Millisecond) {
-		// What's recommended may be just what it had.
-		if now := claudeDesktopCatalog(); now != nil && (!slices.Equal(now, before) || time.Since(asked) > claudeDesktopGatewayWait/4) {
-			return nil
-		}
-	}
-	return errors.New("Ollama couldn't connect Claude Desktop. Check that the Ollama app is open, and that you're signed in for cloud models with 'ollama signin'")
 }
 
 func ensureClaudeDesktopGateway() error {

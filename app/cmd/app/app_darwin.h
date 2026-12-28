@@ -18,7 +18,7 @@ enum AppMove
     MoveError,
 };
 
-void run(bool showOnboarding, bool startHidden);
+void run(bool startHidden);
 typedef struct {
     int pid;
     int64_t started_at;
@@ -42,8 +42,3 @@ void uiRequest(char *path);
 void registerSelfAsLoginItem(bool firstTimeRun);
 void unregisterSelfFromLoginItem();
 void handleConnectURL();
-void StartClaudeGateway(void);
-bool RemoveClaudeGateway(void);
-bool RestoreClaudeGatewayForShutdown(void);
-bool IsClaudeGatewayConfigured(void);
-bool IsClaudeDesktopRunning(void);

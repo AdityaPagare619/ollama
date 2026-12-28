@@ -20,16 +20,11 @@ extern NSString *SystemWidePath;
 @property(assign, nonatomic) BOOL systemShutdownInProgress;
 @property(strong, nonatomic) NSMenuItem *updateAvailableMenuItem;
 @property(strong, nonatomic) NSMenuItem *restartMenuItem;
-@property(assign, nonatomic) BOOL quitInProgress;
-@property(assign, nonatomic) BOOL systemTerminationReplyPending;
-@property(strong, nonatomic) NSApplication *systemTerminationApplication;
-- (void)requestQuit;
-- (void)completeSystemTermination;
 @end
 
 @implementation AppDelegate
 
-bool showOnboarding,startHidden; // Set in run before initialization
+bool startHidden; // Set in run before initialization
 
 static NSBundle *OllamaResourceBundle(void) {
     NSBundle *bundle = [NSBundle mainBundle];
@@ -68,9 +63,6 @@ static NSImage *ollamaApplicationIcon(void) {
             if (path && ([path isEqualToString:@"/connect"] || [url.host isEqualToString:@"connect"])) {
                 // Special case: handle connect by opening browser instead of app
                 handleConnectURL();
-            } else if ([url.host isEqualToString:@"claude"]) {
-                // ollama launch claude-desktop needs the gateway, not the window.
-                StartClaudeGateway();
             } else if (path && ([path isEqualToString:@"/apps"] || [url.host isEqualToString:@"apps"])) {
                 [self appsUI];
             } else {
@@ -135,7 +127,7 @@ static NSImage *ollamaApplicationIcon(void) {
     [menu addItem:[NSMenuItem separatorItem]];
 
     [menu addItemWithTitle:@"Quit Ollama"
-                    action:@selector(requestQuit)
+                    action:@selector(quit)
              keyEquivalent:@"q"];
 
     self.statusItem = [[NSStatusBar systemStatusBar]
@@ -402,41 +394,12 @@ static NSImage *ollamaApplicationIcon(void) {
 
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     if (self.systemShutdownInProgress) {
-        if (!IsClaudeGatewayConfigured()) {
-            return NSTerminateNow;
-        }
-        self.systemTerminationApplication = sender;
-        self.systemTerminationReplyPending = YES;
-        if (self.quitInProgress) {
-            return NSTerminateLater;
-        }
-        self.quitInProgress = YES;
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            BOOL succeeded = RestoreClaudeGatewayForShutdown();
-            if (!succeeded) {
-                appLogInfo(@"Unable to restore Claude during system shutdown");
-            }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self completeSystemTermination];
-            });
-        });
-        return NSTerminateLater;
+        return NSTerminateNow;
     }
     // Otherwise just hide the app (for Cmd+Q, close button, etc.)
     [NSApp hide:nil];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     return NSTerminateCancel;
-}
-
-- (void)completeSystemTermination {
-    if (!self.systemTerminationReplyPending) {
-        return;
-    }
-    NSApplication *application = self.systemTerminationApplication;
-    self.systemTerminationReplyPending = NO;
-    self.systemTerminationApplication = nil;
-    self.quitInProgress = NO;
-    [application replyToApplicationShouldTerminate:YES];
 }
 
 - (IBAction)terminate:(id)sender {
@@ -481,57 +444,6 @@ static NSImage *ollamaApplicationIcon(void) {
 - (void)hide {
     [NSApp hide:nil];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-}
-
-- (void)requestQuit {
-    if (self.quitInProgress) {
-        return;
-    }
-    if (!IsClaudeGatewayConfigured()) {
-        [self quit];
-        return;
-    }
-
-    if (IsClaudeDesktopRunning()) {
-        NSAlert *alert = [[NSAlert alloc] init];
-        [alert setAlertStyle:NSAlertStyleWarning];
-        [alert setIcon:ollamaApplicationIcon()];
-        [alert setMessageText:@"Restart Claude before quitting Ollama?"];
-        [alert setInformativeText:
-            @"Claude must restart before Ollama quits. Any running task will stop."];
-        [alert addButtonWithTitle:@"Restart Claude and Quit"];
-        [alert addButtonWithTitle:@"Cancel"];
-        if ([alert runModal] != NSAlertFirstButtonReturn) {
-            return;
-        }
-    }
-
-    self.quitInProgress = YES;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        BOOL succeeded = RemoveClaudeGateway();
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (self.systemTerminationReplyPending) {
-                if (!succeeded) {
-                    appLogInfo(@"Unable to restore Claude during system shutdown");
-                }
-                [self completeSystemTermination];
-                return;
-            }
-            if (succeeded) {
-                [self quit];
-                return;
-            }
-
-            self.quitInProgress = NO;
-            NSAlert *alert = [[NSAlert alloc] init];
-            [alert setAlertStyle:NSAlertStyleWarning];
-            [alert setIcon:ollamaApplicationIcon()];
-            [alert setMessageText:@"Unable to quit Ollama"];
-            [alert setInformativeText:
-                @"Ollama couldn’t update Claude, so it is still running. Check the Ollama log and try again."];
-            [alert runModal];
-        });
-    });
 }
 
 - (void)quit {
@@ -637,13 +549,12 @@ static NSImage *ollamaApplicationIcon(void) {
 @end
 
 AppDelegate *appDelegate;
-void run(bool so, bool sh) {
+void run(bool sh) {
     // Retain update notifications that arrive while AppKit initializes.
     appDelegate = [[AppDelegate alloc] init];
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     [NSApp setDelegate:appDelegate];
-    showOnboarding = so;
     startHidden = sh;
     [NSApp run];
     StopUI();

@@ -304,13 +304,7 @@ func main() {
 		slog.Debug("no URL scheme request to handle")
 	}
 
-	settings, settingsErr := st.Settings()
-	showOnboarding := shouldShowOnboarding(settings, settingsErr)
-	if settingsErr != nil {
-		slog.Error("failed to load onboarding state", "error", settingsErr)
-	}
-
-	osRun(cancel, hasCompletedFirstRun, startHidden, showOnboarding, urlSchemeRequest)
+	osRun(cancel, hasCompletedFirstRun, startHidden, urlSchemeRequest)
 
 	slog.Info("stopping the chats")
 	page.Close()
@@ -320,13 +314,8 @@ func main() {
 	<-done
 }
 
-func shouldShowOnboarding(settings store.Settings, err error) bool {
-	return err != nil || settings.OnboardingVersion < store.CurrentOnboardingVersion
-}
-
 func runInitialWindowsUI(
 	startHidden bool,
-	_ bool, // onboarding happens in the chat
 	urlSchemeRequest string,
 	startHiddenFn func(),
 	handleURLFn func(string),

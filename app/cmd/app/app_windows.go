@@ -140,7 +140,7 @@ func UpdateAvailable(ver string) error {
 	return nil
 }
 
-func osRun(shutdown func(), hasCompletedFirstRun, startHidden, showOnboarding bool, urlSchemeRequest string) {
+func osRun(shutdown func(), hasCompletedFirstRun, startHidden bool, urlSchemeRequest string) {
 	app.shutdown = shutdown
 	tray, err := wintray.New(app)
 	if err != nil {
@@ -183,7 +183,7 @@ func osRun(shutdown func(), hasCompletedFirstRun, startHidden, showOnboarding bo
 			}
 		}
 	}
-	runInitialWindowsUI(startHidden, showOnboarding, urlSchemeRequest, startHiddenTasks, handleURLSchemeInCurrentInstance, openUI)
+	runInitialWindowsUI(startHidden, urlSchemeRequest, startHiddenTasks, handleURLSchemeInCurrentInstance, openUI)
 
 	if !hasCompletedFirstRun {
 		// Only create the login shortcut on first start
