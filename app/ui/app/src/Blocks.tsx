@@ -456,11 +456,7 @@ function EditBox({ chat, block: b }: { chat: string; block: Block }) {
                     e.preventDefault();
                     startEditing(null);
                   }
-                  if (
-                    e.key === "Enter" &&
-                    !e.shiftKey &&
-                    !e.nativeEvent.isComposing
-                  ) {
+                  if (e.key === "Enter" && !e.shiftKey) {
                     e.preventDefault();
                     save();
                   }

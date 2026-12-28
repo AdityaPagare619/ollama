@@ -331,8 +331,7 @@ export function Composer({
                   e.key === "Enter" &&
                   !e.shiftKey &&
                   !e.metaKey &&
-                  !e.ctrlKey &&
-                  !e.nativeEvent.isComposing
+                  !e.ctrlKey
                 ) {
                   e.preventDefault();
                   if (typed) submit();

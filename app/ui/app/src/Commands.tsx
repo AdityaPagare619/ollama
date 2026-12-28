@@ -163,7 +163,7 @@ export function Commands({
 
   useImperativeHandle(ref, () => ({
     key(e) {
-      if (!open || e.nativeEvent.isComposing) return false;
+      if (!open) return false;
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return false;
       const by = { ArrowDown: 1, ArrowUp: -1 }[e.key];
       if (by) setPicked((picked + by + found.length) % found.length);
