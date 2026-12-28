@@ -38,13 +38,14 @@ import {
 } from "./store";
 import type { Attached, Block, Review, Summary } from "./types";
 import {
+  Bar,
   CopyButton,
   FileTile,
   Icon,
   Pill,
-  Progress,
   Switch,
   ago,
+  amount,
   askCard,
   base,
   isCloud,
@@ -884,21 +885,36 @@ function Updating({ model }: { model: string }) {
       <span className="truncate">
         {going ? "Updating" : "Updated"} {name}
       </span>
-      {going && <Progress pull={now} />}
+      {going && (
+        <>
+          <Bar pull={now} />
+          <span className="text-[13px] whitespace-nowrap tabular-nums @max-[400px]:hidden">
+            {amount(now)}
+          </span>
+        </>
+      )}
     </div>
   );
 }
 
 // Fetching is a chat's model as it downloads, before it answers.
 function Fetching({ model }: { model: string }) {
-  const now = useStore((s) => s.pulls[model]);
+  const last = useStore((s) => s.pulls[model]);
+  const now = last && !last.done ? last : { model };
   return (
     <div
       aria-label="Ollama is working"
-      className="flex animate-rise items-center gap-4 text-[15px] leading-6 text-muted"
+      className={`${askCard} origin-bottom-left animate-arrive p-5`}
     >
-      <span className="truncate">Downloading {modelName(model)}</span>
-      <Progress pull={now && !now.done ? now : { model }} />
+      <div className="mb-3.5 flex items-baseline gap-4">
+        <span className="min-w-0 flex-1 truncate text-[16px] leading-[22px] font-semibold">
+          Downloading {modelName(model)}
+        </span>
+        <span className="text-[13px] whitespace-nowrap text-muted tabular-nums">
+          {amount(now)}
+        </span>
+      </div>
+      <Bar pull={now} />
     </div>
   );
 }

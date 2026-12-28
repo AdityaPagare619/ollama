@@ -266,22 +266,22 @@ export function Spinner({ small }: { small?: boolean }) {
   );
 }
 
-// Progress is how far a download has got: a bar, and how much of it.
-export function Progress({ pull: { completed = 0, total } }: { pull: Pull }) {
-  const gb = (n: number) => (n / 1e9).toFixed(1);
+// Bar is how far a download has got.
+export function Bar({ pull: { completed = 0, total } }: { pull: Pull }) {
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-3 text-[13px] whitespace-nowrap text-muted tabular-nums">
-      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-active">
-        <div
-          className="h-full rounded-full bg-ink transition-[width] duration-300"
-          style={{ width: `${total ? (100 * completed) / total : 0}%` }}
-        />
-      </div>
-      <span className="@max-[400px]:hidden">
-        {total ? `${gb(completed)} of ${gb(total)} GB` : "Starting\u2026"}
-      </span>
+    <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-active">
+      <div
+        className="h-full rounded-full bg-ink transition-[width] duration-300"
+        style={{ width: `${total ? (100 * completed) / total : 0}%` }}
+      />
     </div>
   );
+}
+
+// amount is how much of a download is here.
+export function amount({ completed = 0, total }: Pull): string {
+  const gb = (n: number) => (n / 1e9).toFixed(1);
+  return total ? `${gb(completed)} of ${gb(total)} GB` : "Starting\u2026";
 }
 
 // Tag is a small gray pill after a name, such as Preview.
