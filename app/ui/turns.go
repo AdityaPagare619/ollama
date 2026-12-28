@@ -1433,6 +1433,11 @@ type reviewed struct {
 	t        *turn
 }
 
+// EffectiveMode is Ask when nothing can review for Auto, as the page shows.
+func (r reviewed) EffectiveMode(context.Context) agent.ApprovalMode {
+	return r.v.approvals.EffectiveMode(r.reviewer.Model != "")
+}
+
 func (r reviewed) PromptApproval(ctx context.Context, req agent.ApprovalRequest) (agent.Approval, error) {
 	r.reviewer.OutputFiles = r.v.outputs.Referenced(req.Calls)
 	a, err := agent.AutoReviewPrompter{

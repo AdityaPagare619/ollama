@@ -487,7 +487,7 @@ const modes = [
     id: "ask",
     label: "Ask",
     icon: "hand.raised",
-    note: "Asks before each action",
+    note: "Edits files, asks before commands",
   },
   {
     id: "auto",

@@ -59,8 +59,6 @@ func TestUsage(t *testing.T) {
 		t.Errorf("a new chat's = %+v", u)
 	}
 	handle[any](t, s, "chat.send", map[string]string{"id": c.ID, "text": "write a.txt hello"})
-	b := waitFor(t, s, c.ID, func(b Block) bool { return b.State == "waiting" })
-	handle[any](t, s, "chat.approve", map[string]any{"id": c.ID, "block": b.ID, "allow": true})
 	waitDone(t, s, c.ID)
 	u := ask()
 	if u.Used != 120 || u.Window != 2048 || u.Limit <= 0 || u.Limit > 2048 || u.System <= 0 || u.Tools <= 0 {

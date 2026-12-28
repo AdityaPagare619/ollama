@@ -13,13 +13,11 @@ import (
 	"github.com/ollama/ollama/agent"
 )
 
-// write has the model write a file in a chat, allowing it, and returns the
-// chat once it's done.
+// write has the model write a file in a chat, which doesn't ask, and returns
+// the chat once it's done.
 func write(t *testing.T, s *Server, id, file, text string) Snapshot {
 	t.Helper()
 	handle[any](t, s, "chat.send", map[string]string{"id": id, "text": "write " + file + " " + text})
-	b := waitFor(t, s, id, func(b Block) bool { return b.Kind == "tool" && b.State == "waiting" })
-	handle[any](t, s, "chat.approve", map[string]any{"id": id, "block": b.ID, "allow": true})
 	return waitDone(t, s, id)
 }
 
@@ -33,6 +31,35 @@ func content(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// TestAsk checks files in the chat's folder change without asking, in Ask and
+// where Auto has nothing to review for it, but not those that change how other
+// programs run.
+func TestAsk(t *testing.T) {
+	ts := httptest.NewServer(&model{})
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	s := newServer(t, filepath.Join(t.TempDir(), "db.sqlite"))
+	defer s.Close()
+	dir := inFolder(t)
+	for _, mode := range []string{"ask", "auto"} {
+		p := s.prefs(t.Context())
+		p.Mode = mode
+		handle[any](t, s, "prefs.set", map[string]any{"prefs": p})
+		chat := handle[Summary](t, s, "chat.new", nil)
+		write(t, s, chat.ID, "a.txt", mode)
+		if got := content(t, filepath.Join(dir, "a.txt")); got != mode {
+			t.Errorf("in %s, the file is %q", mode, got)
+		}
+		handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "write AGENTS.md hi"})
+		b := waitFor(t, s, chat.ID, func(b Block) bool { return b.State == "waiting" })
+		handle[any](t, s, "chat.approve", map[string]any{"id": chat.ID, "block": b.ID, "allow": false})
+		waitDone(t, s, chat.ID)
+		if got := content(t, filepath.Join(dir, "AGENTS.md")); got != "(none)" {
+			t.Errorf("in %s, not allowed, the file is %q", mode, got)
+		}
+	}
 }
 
 // TestUndo checks a reply says which files it changed, that they can be put
