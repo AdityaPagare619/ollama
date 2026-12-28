@@ -26,6 +26,7 @@ import (
 
 	"github.com/ollama/ollama/agent/tools"
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/app/catalog"
 	"github.com/ollama/ollama/app/store"
 )
 
@@ -203,6 +204,8 @@ func newServer(t *testing.T, path string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Not what this computer has, which its own Ollama logs.
+	s.fits.Store(&catalog.Room{Bytes: 64e9})
 	return s
 }
 
