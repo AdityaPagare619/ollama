@@ -699,7 +699,6 @@ func (cs *chats) remove(id string) *view {
 	if v != nil && v.turn != nil {
 		v.turn.stopped = true
 		v.turn.cancel()
-		v.queue = nil
 	}
 	if v != nil {
 		v.stopAll()

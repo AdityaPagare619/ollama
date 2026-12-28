@@ -175,11 +175,15 @@ func (h *history) read(id string) (chat, []Block, []api.Message, []store.Change,
 	return info, toBlocks(c.Messages, visited(c)), earlier(c.Messages), changes, nil
 }
 
-// remove deletes a kept chat.
+// remove deletes a kept chat, after any save under way. If it's brought back,
+// all of it is saved again.
 func (h *history) remove(id string) error {
+	h.saving.Lock()
+	defer h.saving.Unlock()
 	h.mu.Lock()
 	delete(h.pending, id)
 	h.mu.Unlock()
+	delete(h.saved, id)
 	return h.store.DeleteChat(id)
 }
 

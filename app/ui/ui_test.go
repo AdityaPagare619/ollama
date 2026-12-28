@@ -36,7 +36,8 @@ import (
 // set, asked to "run it", it first asks to run the command, then says hello.
 // Asked to "read" files, it first asks to read them all at once, and asked to
 // "write" a file, to write what follows its name in it. Told to "say nothing", it
-// does, and told to "stop short", it runs out of room.
+// does, told to "stop short", it runs out of room, and told to "keep going", it
+// doesn't finish.
 type model struct {
 	mu       sync.Mutex
 	requests []string
@@ -125,6 +126,11 @@ func (m *model) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case strings.Contains(last, "stop short"):
 		fmt.Fprintln(w, `{"model":"fake","message":{"role":"assistant","content":"And then"},"done":true,"done_reason":"length"}`)
+		return
+	case strings.Contains(last, "keep going"):
+		fmt.Fprintln(w, `{"model":"fake","message":{"role":"assistant","content":"On and on"},"done":false}`)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
 		return
 	}
 	fmt.Fprintln(w, `{"model":"fake","message":{"role":"assistant","content":"Hello from the model."},"done":false}`)
@@ -591,6 +597,25 @@ func TestDelete(t *testing.T) {
 	waitDone(t, s, chat.ID)
 	if req := fake.last(); !strings.Contains(req, "run it") {
 		t.Errorf("the model lost what was said before: %s", req)
+	}
+
+	// All of it is kept, even if some was saved as the model replied, with what
+	// the model hadn't got to.
+	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "keep going"})
+	waitFor(t, s, chat.ID, func(b Block) bool { return b.Text == "On and on" })
+	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "and this"})
+	s.history.flush()
+	handle[any](t, s, "chat.delete", id)
+	handle[any](t, s, "chat.restore", id)
+	want := "user text end user tool end user text end user text end"
+	for _, when := range []string{"brought back", "after starting again"} {
+		snap := handle[Snapshot](t, s, "chat.open", id)
+		if got := blockKinds(snap.Blocks); got != want || len(snap.Queued) != 1 {
+			t.Errorf("%s, its blocks are %q, not %q, with %d waiting", when, got, want, len(snap.Queued))
+		}
+		s.Close()
+		s = newServer(t, db)
+		defer s.Close()
 	}
 }
 
