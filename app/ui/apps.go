@@ -39,7 +39,14 @@ func launched() []Launched {
 			ordered = append(ordered, info)
 		}
 	}
-	list := make([]Launched, 0, len(ordered)+1)
+	list := make([]Launched, 0, len(ordered)+2)
+	// ollama launch's own menu leaves it out.
+	if c := (&launch.ClaudeDesktop{}); c.Supported() == nil {
+		list = append(list, Launched{
+			ID: "claude-desktop", Name: c.String(), Description: "Use Ollama models in Claude Desktop",
+			Installed: launch.ClaudeDesktopInstalled(), Command: "ollama launch claude-desktop",
+		})
+	}
 	for _, info := range ordered {
 		list = append(list, Launched{
 			ID: info.Name, Name: info.DisplayName, Description: info.Description,

@@ -3,14 +3,16 @@ import { useKept } from "./store";
 import type { Launched } from "./types";
 import { Icon, Page, copy } from "./ui";
 
+// desktop are the apps that keep using Ollama's models until they're told not to,
+// which come first, with how.
+const desktop = ["claude-desktop", "chatgpt"];
+
 // Apps is the page of apps that use Ollama's models, each with the command that
 // starts it, to copy.
 export function Apps() {
   const [list] = useKept("apps");
-  // ChatGPT keeps using Ollama's models until it's told not to, so it's first,
-  // with how.
-  const first = list?.filter((a) => a.id === "chatgpt") ?? [];
-  const rest = list?.filter((a) => a.id !== "chatgpt") ?? [];
+  const first = list?.filter((a) => desktop.includes(a.id)) ?? [];
+  const rest = list?.filter((a) => !desktop.includes(a.id)) ?? [];
 
   return (
     <Page>
@@ -89,6 +91,7 @@ function Command({ text }: { text: string }) {
 }
 
 const icons: Record<string, string> = {
+  "claude-desktop": "claude",
   chatgpt: "codex",
   claude: "claude-code",
   codex: "codex-color",
