@@ -248,9 +248,13 @@ export function Composer({
           className={`raised relative flex w-full max-w-[712px] cursor-text flex-col rounded-[28px] p-[10px] ${canAdd ? "" : "pl-5"}`}
         >
           {centered && incognito ? (
-            <Hello text={text} says={<Greeting incognito />} incognito />
+            <Hello>
+              <Greeting incognito />
+            </Hello>
           ) : centered ? (
-            <Hello text={text} says={<Newer or={<Greeting />} />} />
+            <Hello>
+              <Newer or={<Greeting />} />
+            </Hello>
           ) : (
             !busy && !incognito && <Newer />
           )}
