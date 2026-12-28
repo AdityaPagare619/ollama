@@ -301,3 +301,20 @@ func TestHistoryTriesAgain(t *testing.T) {
 		t.Errorf("after starting again, its blocks are %q, %+v", got, snap.Blocks[len(snap.Blocks)-1].Changes)
 	}
 }
+
+// TestHistoryOrder checks a chat that began with only a photo is listed by when
+// it last changed.
+func TestHistoryOrder(t *testing.T) {
+	st := &store.Store{DBPath: filepath.Join(t.TempDir(), "db.sqlite")}
+	defer st.Close()
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if err := st.SetChat(store.Chat{ID: "photo", Title: "a.jpg", CreatedAt: at, Messages: []store.Message{
+		{Role: "user", Attachments: []store.File{{Filename: "a.jpg", Data: []byte("a")}}, CreatedAt: at, UpdatedAt: at},
+		{Role: "user", Content: "and this", CreatedAt: at.Add(time.Minute), UpdatedAt: at.Add(time.Minute)},
+	}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if list := newHistory(st).list(); len(list) != 1 || !list[0].Updated.Equal(at.Add(time.Minute)) {
+		t.Errorf("the list is %+v", list)
+	}
+}

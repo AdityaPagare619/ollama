@@ -62,10 +62,12 @@ type Model struct {
 }
 
 type Chat struct {
-	ID           string          `json:"id"`
-	Messages     []Message       `json:"messages"`
-	Title        string          `json:"title"`
-	CreatedAt    time.Time       `json:"created_at"`
+	ID        string    `json:"id"`
+	Messages  []Message `json:"messages"`
+	Title     string    `json:"title"`
+	CreatedAt time.Time `json:"created_at"`
+	// UpdatedAt is when it last changed, in the list of chats.
+	UpdatedAt    time.Time       `json:"updated_at"`
 	BrowserState json.RawMessage `json:"browser_state,omitempty"`
 	// Folder is the folder the chat works in, if it has one.
 	Folder string `json:"folder,omitempty"`

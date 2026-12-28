@@ -130,18 +130,13 @@ func (h *history) list() []Summary {
 	}
 	list := make([]Summary, 0, len(kept))
 	for _, c := range kept {
-		s := Summary{ID: c.ID, Title: c.Title, Folder: c.Folder, Model: c.Model, Started: c.CreatedAt, Updated: c.CreatedAt, Pinned: c.Pinned, Archived: c.Archived}
+		s := Summary{ID: c.ID, Title: c.Title, Folder: c.Folder, Model: c.Model, Started: c.CreatedAt, Updated: c.UpdatedAt, Pinned: c.Pinned, Archived: c.Archived}
 		_, s.From = madeFrom(c.Folder)
 		if c.Cut {
 			s.Status, s.Note = "cut", "Didn't finish"
 		}
-		if len(c.Messages) > 0 {
-			if s.Title == "" {
-				s.Title = gist(c.Messages[0].Content)
-			}
-			if !c.Messages[0].UpdatedAt.IsZero() {
-				s.Updated = c.Messages[0].UpdatedAt
-			}
+		if len(c.Messages) > 0 && s.Title == "" {
+			s.Title = gist(c.Messages[0].Content)
 		}
 		if s.Title == "" {
 			s.Title = "New chat"

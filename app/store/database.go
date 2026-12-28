@@ -740,7 +740,7 @@ func (db *database) getAllChats() ([]Chat, error) {
 			return nil, fmt.Errorf("scan chat: %w", err)
 		}
 
-		chat.CreatedAt = createdAt
+		chat.CreatedAt, chat.UpdatedAt = createdAt, lastUpdated
 
 		// Add a dummy first user message for the UI to display
 		// This is just for the excerpt, full messages are loaded when needed
