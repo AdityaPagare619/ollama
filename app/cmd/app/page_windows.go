@@ -397,19 +397,34 @@ func (w *pageWindow) navigationCompleted(_ uintptr, _ unsafe.Pointer) {
 	w.pageLoaded()
 }
 
-// processFailed reloads the page when its process exits, after the handler
-// returns.
+// processFailed loads the page again when its process exits, after the
+// handler returns. WebView2's own exiting ends everything made with it, so
+// that starts again too, unless it's ending as it starts.
 func (w *pageWindow) processFailed(_ uintptr, args unsafe.Pointer) {
 	var kind int32
-	if comCall(args, failedArgsGetKind, uintptr(unsafe.Pointer(&kind))) < 0 || kind != failedRendererExited {
+	if comCall(args, failedArgsGetKind, uintptr(unsafe.Pointer(&kind))) < 0 {
 		return
 	}
-	slog.Warn("the page's process exited, reloading")
-	onUI(false, func(w *pageWindow) {
-		if w.webview != nil {
-			comCall(w.webview, webviewReload)
-		}
-	})
+	switch kind {
+	case failedBrowserExited:
+		slog.Warn("WebView2 exited, starting it again")
+		onUI(false, func(w *pageWindow) {
+			if !w.loaded {
+				w.webViewFailed(errors.New("it exited"))
+				return
+			}
+			w.loaded = false
+			w.closeWebView()
+			w.startWebView()
+		})
+	case failedRendererExited:
+		slog.Warn("the page's process exited, reloading")
+		onUI(false, func(w *pageWindow) {
+			if w.webview != nil {
+				comCall(w.webview, webviewReload)
+			}
+		})
+	}
 }
 
 // The context menu keeps editing and copying, and leaves out what would

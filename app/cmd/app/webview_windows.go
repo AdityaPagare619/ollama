@@ -318,6 +318,7 @@ const (
 	requestGetURI           = 3 // ICoreWebView2WebResourceRequest
 
 	failedArgsGetKind       = 3 // ICoreWebView2ProcessFailedEventArgs
+	failedBrowserExited     = 0
 	failedRendererExited    = 1
 	navigationArgsGetURI    = 3 // ICoreWebView2NavigationStartingEventArgs
 	navigationArgsPutCancel = 8
