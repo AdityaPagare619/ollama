@@ -431,6 +431,7 @@ func osRun(_ func(), hasCompletedFirstRun, startHidden bool, _ string) {
 	}()
 
 	registerLaunchAgent(hasCompletedFirstRun)
+	go serveClaude()
 
 	// Run the native macOS app
 	// Note: this will block until the app is closed
