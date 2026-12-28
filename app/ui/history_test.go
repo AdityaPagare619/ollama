@@ -4,9 +4,11 @@ package ui
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"image"
 	"image/png"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -259,5 +261,43 @@ func TestEarlierSummarized(t *testing.T) {
 		if s := strings.Join(got, " "); s != tt.want {
 			t.Errorf("%s: the model sees %q, want %q", tt.name, s, tt.want)
 		}
+	}
+}
+
+// TestHistoryTriesAgain checks a chat that couldn't be saved, with the files it
+// changed, is once there's another save, or as the app quits.
+func TestHistoryTriesAgain(t *testing.T) {
+	ts := httptest.NewServer(&model{})
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	db := filepath.Join(t.TempDir(), "db.sqlite")
+	s := newServer(t, db)
+	c := handle[Summary](t, s, "chat.new", nil)
+	handle[any](t, s, "chat.send", map[string]string{"id": c.ID, "text": "hello"})
+	waitDone(t, s, c.ID)
+	s.history.flush()
+
+	conn, err := sql.Open("sqlite3", db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	rename := func(from, to string) {
+		if _, err := conn.Exec("ALTER TABLE " + from + " RENAME TO " + to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("messages", "away")
+	handle[any](t, s, "chat.send", map[string]string{"id": c.ID, "text": "write a.txt one"})
+	waitDone(t, s, c.ID)
+	s.history.flush()
+	rename("away", "messages")
+	s.Close()
+
+	s = newServer(t, db)
+	defer s.Close()
+	snap := handle[Snapshot](t, s, "chat.open", map[string]string{"id": c.ID})
+	if got := blockKinds(snap.Blocks); got != "user text end user tool text end" || snap.Blocks[len(snap.Blocks)-1].Changes == nil {
+		t.Errorf("after starting again, its blocks are %q, %+v", got, snap.Blocks[len(snap.Blocks)-1].Changes)
 	}
 }

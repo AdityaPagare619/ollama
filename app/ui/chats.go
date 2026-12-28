@@ -408,6 +408,15 @@ func (cs *chats) kept(id string) (chat, []Block, []store.Change, bool) {
 	return info, blocks, changes, true
 }
 
+// unkept says the files a chat changed couldn't be kept.
+func (cs *chats) unkept(id string) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if v := cs.views[id]; v != nil {
+		v.unsaved = true
+	}
+}
+
 // open lists the chats open here, without incognito chats.
 func (cs *chats) open() []Summary {
 	cs.mu.Lock()

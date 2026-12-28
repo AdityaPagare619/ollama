@@ -94,6 +94,11 @@ func (h *history) flush() {
 		}
 		if err != nil {
 			slog.Warn("couldn't save a chat", "chat", id, "error", err)
+			// It goes with the next save, or as the app quits.
+			h.chats.unkept(id)
+			h.mu.Lock()
+			h.pending[id] = true
+			h.mu.Unlock()
 		}
 	}
 }
