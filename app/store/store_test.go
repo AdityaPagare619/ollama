@@ -3,10 +3,12 @@
 package store
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -377,6 +379,48 @@ func TestCLICompletionReachesApp(t *testing.T) {
 }
 
 // setupTestStore creates a temporary store for testing
+// TestDeleteWipes checks that nothing of a deleted chat is left in the files.
+func TestDeleteWipes(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+	for _, id := range []string{"gone", "kept"} {
+		chat := Chat{ID: id, Title: id + "-title", CreatedAt: time.Now()}
+		for i := range 40 {
+			chat.Messages = append(chat.Messages, Message{
+				Role: "user", Content: fmt.Sprintf("%s-words %d %s", id, i, strings.Repeat("x", 300)),
+				Attachments: []File{{Filename: id + "-name.txt", Data: []byte(id + "-file")}},
+			})
+		}
+		if err := s.SetChat(chat, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetChanges(id, []Change{{Path: "a", Before: []byte(id + "-before"), After: []byte(id + "-after")}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteChat("gone"); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(s.DBPath + "*")
+	if err != nil || len(files) == 0 {
+		t.Fatal(files, err)
+	}
+	var kept bool
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept = kept || bytes.Contains(b, []byte("kept-words"))
+		if at := bytes.Index(b, []byte("gone-")); at >= 0 {
+			t.Errorf("%s still has %q", filepath.Base(f), b[at:min(at+20, len(b))])
+		}
+	}
+	if !kept {
+		t.Error("the other chat went too")
+	}
+}
+
 func setupTestStore(t *testing.T) (*Store, func()) {
 	t.Helper()
 
