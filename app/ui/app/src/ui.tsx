@@ -259,14 +259,6 @@ export function Switch({
   );
 }
 
-export function Spinner({ small }: { small?: boolean }) {
-  return (
-    <span
-      className={`inline-block animate-spin rounded-full border-line2 border-t-text2 ${small ? "size-[11px] border-[1.5px]" : "size-3.5 border-2"}`}
-    />
-  );
-}
-
 // Bar is how far a download has got.
 export function Bar({ pull: { completed = 0, total } }: { pull: Pull }) {
   return (

@@ -174,7 +174,6 @@ type Settings struct {
 	DeveloperMode bool
 }
 
-// Keep in sync with CURRENT_ONBOARDING_VERSION in app/ui/app/src/lib/onboarding.ts.
 const CurrentOnboardingVersion = onboarding.CurrentVersion
 
 type Store struct {
@@ -401,11 +400,11 @@ func (s *Store) SetSettings(settings Settings) error {
 		return err
 	}
 
-	if err := s.db.setSettings(settings); err != nil {
 	// The default place for models is kept as none, so it follows OLLAMA_MODELS.
 	if settings.Models == envconfig.Models() {
 		settings.Models = ""
 	}
+	if err := s.db.setSettings(settings); err != nil {
 		return err
 	}
 	if settings.OnboardingVersion >= CurrentOnboardingVersion {
