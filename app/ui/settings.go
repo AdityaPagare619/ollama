@@ -5,7 +5,6 @@ package ui
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -114,24 +113,11 @@ func (s *Server) here(ctx context.Context) string {
 // saved reads the saved prefs, leaving the model empty if none is saved.
 func (s *Server) saved() Prefs {
 	settings, _ := s.Store.Settings()
-	p := Prefs{Model: settings.SelectedModel, Effort: settings.ThinkLevel, Mode: "ask", WebSearch: settings.WebSearchEnabled, Agent: settings.Agent}
-	if data, err := s.Store.ChatSettings(); err == nil && len(data) > 0 {
-		var saved struct {
-			Mode       string `json:"mode"`
-			Appearance string `json:"appearance"`
-			Developer  bool   `json:"developer"`
-		}
-		if json.Unmarshal(data, &saved) == nil {
-			if saved.Mode == "ask" || saved.Mode == "auto" {
-				p.Mode = saved.Mode
-			}
-			p.Developer = saved.Developer
-			if saved.Appearance == "light" || saved.Appearance == "dark" {
-				p.Appearance = saved.Appearance
-			}
-		}
+	return Prefs{
+		Model: settings.SelectedModel, Effort: settings.ThinkLevel, Mode: cmp.Or(settings.ApprovalMode, "ask"),
+		WebSearch: settings.WebSearchEnabled, Agent: settings.Agent,
+		Developer: settings.DeveloperMode, Appearance: settings.Appearance,
 	}
-	return p
 }
 
 // ownFolder is where a chat works unless the person chooses another folder for
@@ -165,21 +151,8 @@ func (s *Server) setPrefs(p Prefs) error {
 	}
 	settings.SelectedModel, settings.ThinkLevel = p.Model, p.Effort
 	settings.WebSearchEnabled, settings.Agent = p.WebSearch, p.Agent
+	settings.ApprovalMode, settings.Appearance, settings.DeveloperMode = p.Mode, p.Appearance, p.Developer
 	if err := s.Store.SetSettings(settings); err != nil {
-		return err
-	}
-	// The chat settings may hold other apps' settings too, so only these
-	// change.
-	saved := map[string]any{}
-	if data, err := s.Store.ChatSettings(); err == nil && len(data) > 0 {
-		json.Unmarshal(data, &saved)
-	}
-	saved["mode"], saved["appearance"], saved["developer"] = p.Mode, p.Appearance, p.Developer
-	data, err := json.Marshal(saved)
-	if err != nil {
-		return err
-	}
-	if err := s.Store.SetChatSettings(data); err != nil {
 		return err
 	}
 	s.chats.setPrefs(p)

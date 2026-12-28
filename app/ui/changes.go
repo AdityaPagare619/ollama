@@ -529,7 +529,7 @@ func (v *view) keptChanges() []store.Change {
 	for i, s := range v.said {
 		for _, c := range s.changes {
 			list = append(list, store.Change{
-				Message: i, Folder: c.folder, Path: c.path, Before: c.before, After: c.after, Mode: uint32(c.mode), Undone: c.undone,
+				Turn: i, Folder: c.folder, Path: c.path, Before: c.before, After: c.after, Mode: uint32(c.mode), Undone: c.undone,
 			})
 		}
 	}
@@ -545,8 +545,8 @@ func (v *view) listen(changes []store.Change) {
 		}
 	}
 	for _, c := range changes {
-		if c.Message < len(v.said) {
-			s := v.said[c.Message]
+		if c.Turn < len(v.said) {
+			s := v.said[c.Turn]
 			s.changes = append(s.changes, &change{
 				folder: c.Folder, path: c.Path, before: c.Before, after: c.After, mode: fs.FileMode(c.Mode), undone: c.Undone,
 			})

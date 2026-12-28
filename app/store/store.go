@@ -94,8 +94,8 @@ type Found struct {
 // Change is a file one of a chat's replies changed, as it was before and
 // after. Before or After is nil if the file wasn't there.
 type Change struct {
-	// Message is which of the person's messages the reply is to, from 0.
-	Message int
+	// Turn is which of the person's messages the reply is to, from 0.
+	Turn int
 	// Path is the file's, in Folder.
 	Folder, Path  string
 	Before, After []byte
@@ -161,12 +161,14 @@ type Settings struct {
 	// AutoUpdateEnabled indicates if automatic updates should be downloaded
 	AutoUpdateEnabled bool
 
-	// ClaudeDesktopUsed records whether Claude Desktop has ever been connected through Ollama.
-	ClaudeDesktopUsed bool
+	// ApprovalMode is when the agent asks before it acts: ask or auto.
+	ApprovalMode string
 
-	// CodexDesktopUsed records whether ChatGPT has successfully connected through Ollama.
-	// Only MarkCodexDesktopUsed updates it; SetSettings preserves the stored value.
-	CodexDesktopUsed bool
+	// Appearance is light or dark, or empty to match the system.
+	Appearance string
+
+	// DeveloperMode shows the API request behind each reply.
+	DeveloperMode bool
 }
 
 // Keep in sync with CURRENT_ONBOARDING_VERSION in app/ui/app/src/lib/onboarding.ts.
@@ -448,34 +450,6 @@ func (s *Store) syncOnboarding(settings *Settings) error {
 	return nil
 }
 
-// ChatSettings returns the chat app's own settings as JSON, or nothing if
-// it hasn't saved any.
-func (s *Store) ChatSettings() (json.RawMessage, error) {
-	if err := s.ensureDB(); err != nil {
-		return nil, err
-	}
-	data, err := s.db.getChatSettings()
-	if err != nil || data == "" {
-		return nil, err
-	}
-	return json.RawMessage(data), nil
-}
-
-// SetChatSettings saves the chat app's own settings, as JSON.
-func (s *Store) SetChatSettings(data json.RawMessage) error {
-	if err := s.ensureDB(); err != nil {
-		return err
-	}
-	return s.db.setChatSettings(string(data))
-}
-
-func (s *Store) MarkCodexDesktopUsed() error {
-	if err := s.ensureDB(); err != nil {
-		return err
-	}
-	return s.db.markCodexDesktopUsed()
-}
-
 func (s *Store) Chats() ([]Chat, error) {
 	if err := s.ensureDB(); err != nil {
 		return nil, err
@@ -497,12 +471,14 @@ func (s *Store) Chat(id string) (*Chat, error) {
 	return chat, nil
 }
 
-func (s *Store) SetChat(chat Chat) error {
+// SetChat keeps a chat. from is its first message that may have changed since it
+// was last kept, so what's before it isn't written again.
+func (s *Store) SetChat(chat Chat, from int) error {
 	if err := s.ensureDB(); err != nil {
 		return err
 	}
 
-	return s.db.saveChat(chat)
+	return s.db.saveChat(chat, from)
 }
 
 // SearchChats finds the chats where the person or a model said something, as it

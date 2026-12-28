@@ -12,9 +12,10 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-// currentSchemaVersion defines the current database schema version.
+// currentSchemaVersion defines the current database schema version. Versions
+// 20 to 22 were only in test builds.
 // Increment this when making schema changes that require migrations.
-const currentSchemaVersion = 20
+const currentSchemaVersion = 23
 
 // database wraps the SQLite connection.
 // SQLite handles its own locking for concurrent access:
@@ -91,7 +92,9 @@ func (db *database) init() error {
 		auto_update_enabled BOOLEAN NOT NULL DEFAULT 1,
 		claude_desktop_used BOOLEAN NOT NULL DEFAULT 0,
 		codex_desktop_used BOOLEAN NOT NULL DEFAULT 0,
-		chat_settings TEXT NOT NULL DEFAULT '',
+		approval_mode TEXT NOT NULL DEFAULT 'ask',
+		appearance TEXT NOT NULL DEFAULT '',
+		developer_mode BOOLEAN NOT NULL DEFAULT 0,
 		schema_version INTEGER NOT NULL DEFAULT %d
 	);
 
@@ -102,7 +105,10 @@ func (db *database) init() error {
 		id TEXT PRIMARY KEY,
 		title TEXT NOT NULL DEFAULT '',
 		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		browser_state TEXT
+		browser_state TEXT,
+		folder TEXT NOT NULL DEFAULT '',
+		pinned BOOLEAN NOT NULL DEFAULT 0,
+		archived BOOLEAN NOT NULL DEFAULT 0
 	);
 
 	CREATE TABLE IF NOT EXISTS messages (
@@ -146,16 +152,9 @@ func (db *database) init() error {
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_attachments_message_id ON attachments(message_id);
-
-	CREATE TABLE IF NOT EXISTS users (
-		name TEXT NOT NULL DEFAULT '',
-		email TEXT NOT NULL DEFAULT '',
-		plan TEXT NOT NULL DEFAULT '',
-		cached_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-	);
 	`, currentSchemaVersion)
 
-	_, err := db.conn.Exec(schema)
+	_, err := db.conn.Exec(schema + fileChangesTable)
 	if err != nil {
 		return err
 	}
@@ -174,46 +173,26 @@ func (db *database) init() error {
 	return nil
 }
 
-// laterTables are tables added without a new schema version, which older
-// versions of the app leave alone.
-const laterTables = `
-	-- The folder a chat works in.
-	CREATE TABLE IF NOT EXISTS chat_folders (
-		chat_id TEXT PRIMARY KEY,
-		folder TEXT NOT NULL,
-		FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
-	);
-
-	-- Chats the person pinned or archived.
-	CREATE TABLE IF NOT EXISTS chat_marks (
-		chat_id TEXT PRIMARY KEY,
-		pinned BOOLEAN NOT NULL DEFAULT 0,
-		archived BOOLEAN NOT NULL DEFAULT 0,
-		FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
-	);
-
-	-- The files a reply changed, as they were before and after it. NULL is a
-	-- file that wasn't there.
-	CREATE TABLE IF NOT EXISTS chat_changes (
+// fileChangesTable has the files replies changed, to undo and redo. turn is which
+// of the person's messages the reply is to, from 0. before and after are what was
+// in the file, or NULL if there wasn't one.
+const fileChangesTable = `
+	CREATE TABLE IF NOT EXISTS file_changes (
 		chat_id TEXT NOT NULL,
-		message INTEGER NOT NULL,
+		turn INTEGER NOT NULL,
 		folder TEXT NOT NULL,
 		path TEXT NOT NULL,
 		before BLOB,
 		after BLOB,
 		mode INTEGER NOT NULL DEFAULT 0,
 		undone BOOLEAN NOT NULL DEFAULT 0,
-		PRIMARY KEY (chat_id, message, folder, path),
+		PRIMARY KEY (chat_id, turn, folder, path),
 		FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
 	);
 `
 
 // migrate handles database schema migrations
 func (db *database) migrate() error {
-	if _, err := db.conn.Exec(laterTables); err != nil {
-		return fmt.Errorf("create tables: %w", err)
-	}
-
 	// Get current schema version
 	version, err := db.getSchemaVersion()
 	if err != nil {
@@ -330,11 +309,11 @@ func (db *database) migrate() error {
 				return fmt.Errorf("migrate v18 to v19: %w", err)
 			}
 			version = 19
-		case 19:
-			if err := db.migrateV19ToV20(); err != nil {
-				return fmt.Errorf("migrate v19 to v20: %w", err)
+		case 19, 20, 21, 22:
+			if err := db.migrateV19ToV23(); err != nil {
+				return fmt.Errorf("migrate v19 to v23: %w", err)
 			}
-			version = 20
+			version = 23
 		default:
 			// If we have a version we don't recognize, just set it to current
 			// This might happen during development
@@ -646,14 +625,23 @@ func (db *database) migrateV18ToV19() error {
 	return err
 }
 
-// migrateV19ToV20 keeps the chat app's own settings: its effort levels,
-// when tools ask, its folders and the kind of work.
-func (db *database) migrateV19ToV20() error {
-	_, err := db.conn.Exec(`ALTER TABLE settings ADD COLUMN chat_settings TEXT NOT NULL DEFAULT ''`)
-	if err != nil && !duplicateColumnError(err) {
-		return fmt.Errorf("add chat_settings column: %w", err)
+// migrateV19ToV23 adds the chat app's settings, the folder a chat works in,
+// whether it's pinned or archived, and the files its replies changed. It drops
+// the cached account, which is no longer used.
+func (db *database) migrateV19ToV23() error {
+	for _, column := range []string{
+		`settings ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'ask'`,
+		`settings ADD COLUMN appearance TEXT NOT NULL DEFAULT ''`,
+		`settings ADD COLUMN developer_mode BOOLEAN NOT NULL DEFAULT 0`,
+		`chats ADD COLUMN folder TEXT NOT NULL DEFAULT ''`,
+		`chats ADD COLUMN pinned BOOLEAN NOT NULL DEFAULT 0`,
+		`chats ADD COLUMN archived BOOLEAN NOT NULL DEFAULT 0`,
+	} {
+		if _, err := db.conn.Exec(`ALTER TABLE ` + column); err != nil && !duplicateColumnError(err) {
+			return fmt.Errorf("alter table %s: %w", column, err)
+		}
 	}
-	_, err = db.conn.Exec(`UPDATE settings SET schema_version = 20`)
+	_, err := db.conn.Exec(fileChangesTable + `DROP TABLE IF EXISTS users; UPDATE settings SET schema_version = 23`)
 	return err
 }
 
@@ -703,14 +691,12 @@ func (db *database) getAllChats() ([]Chat, error) {
 			c.created_at,
 			COALESCE(first_msg.content, '') as first_user_content,
 			COALESCE(datetime(MAX(m.updated_at)), datetime(c.created_at)) as last_updated,
-			COALESCE(f.folder, ''),
+			c.folder,
 			COALESCE((SELECT model_name FROM messages WHERE chat_id = c.id AND model_name != '' ORDER BY id DESC LIMIT 1), ''),
-			COALESCE(k.pinned, 0),
-			COALESCE(k.archived, 0),
+			c.pinned,
+			c.archived,
 			COALESCE((SELECT role FROM messages WHERE chat_id = c.id ORDER BY id DESC LIMIT 1), '') = '` + CutRole + `'
 		FROM chats c
-		LEFT JOIN chat_folders f ON f.chat_id = c.id
-		LEFT JOIN chat_marks k ON k.chat_id = c.id
 		LEFT JOIN (
 			SELECT chat_id, content, MIN(id) as min_id
 			FROM messages
@@ -807,10 +793,7 @@ func (db *database) searchChats(text string) ([]Found, error) {
 
 func (db *database) getChat(id string) (*Chat, error) {
 	query := `
-		SELECT id, title, created_at, browser_state,
-			COALESCE((SELECT folder FROM chat_folders WHERE chat_id = chats.id), ''),
-			COALESCE((SELECT pinned FROM chat_marks WHERE chat_id = chats.id), 0),
-			COALESCE((SELECT archived FROM chat_marks WHERE chat_id = chats.id), 0)
+		SELECT id, title, created_at, browser_state, folder, pinned, archived
 		FROM chats
 		WHERE id = ?
 	`
@@ -852,7 +835,9 @@ func (db *database) getChat(id string) (*Chat, error) {
 	return &chat, nil
 }
 
-func (db *database) saveChat(chat Chat) error {
+// saveChat keeps a chat. from is its first message that may have changed since it
+// was last kept, and those before it stay as they are.
+func (db *database) saveChat(chat Chat, from int) error {
 	tx, err := db.conn.Begin()
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
@@ -865,10 +850,13 @@ func (db *database) saveChat(chat Chat) error {
 	// UPSERT would overwrite browser_state with NULL, breaking revisit rendering that relies
 	// on the last persisted full tool state.
 	query := `
-		INSERT INTO chats (id, title, created_at, browser_state)
-		VALUES (?, ?, ?, ?)
+		INSERT INTO chats (id, title, created_at, browser_state, folder, pinned, archived)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			title = excluded.title,
+			folder = excluded.folder,
+			pinned = excluded.pinned,
+			archived = excluded.archived,
 			browser_state = COALESCE(excluded.browser_state, chats.browser_state)
 	`
 
@@ -882,35 +870,25 @@ func (db *database) saveChat(chat Chat) error {
 		chat.Title,
 		chat.CreatedAt,
 		browserState,
+		chat.Folder,
+		chat.Pinned,
+		chat.Archived,
 	)
 	if err != nil {
 		return fmt.Errorf("save chat: %w", err)
 	}
 
-	if chat.Folder != "" {
-		if _, err := tx.Exec(`
-			INSERT INTO chat_folders (chat_id, folder) VALUES (?, ?)
-			ON CONFLICT(chat_id) DO UPDATE SET folder = excluded.folder
-		`, chat.ID, chat.Folder); err != nil {
-			return fmt.Errorf("save chat folder: %w", err)
-		}
-	}
-
-	if _, err := tx.Exec(`
-		INSERT INTO chat_marks (chat_id, pinned, archived) VALUES (?, ?, ?)
-		ON CONFLICT(chat_id) DO UPDATE SET pinned = excluded.pinned, archived = excluded.archived
-	`, chat.ID, chat.Pinned, chat.Archived); err != nil {
-		return fmt.Errorf("save chat marks: %w", err)
-	}
-
-	// Delete existing messages (we'll re-insert all)
-	_, err = tx.Exec("DELETE FROM messages WHERE chat_id = ?", chat.ID)
+	_, err = tx.Exec(`
+		DELETE FROM messages WHERE chat_id = ? AND id NOT IN (
+			SELECT id FROM messages WHERE chat_id = ? ORDER BY id LIMIT ?
+		)
+	`, chat.ID, chat.ID, from)
 	if err != nil {
 		return fmt.Errorf("delete messages: %w", err)
 	}
 
 	// Insert messages
-	for _, msg := range chat.Messages {
+	for _, msg := range chat.Messages[from:] {
 		messageID, err := db.insertMessage(tx, chat.ID, msg)
 		if err != nil {
 			return fmt.Errorf("insert message: %w", err)
@@ -947,14 +925,14 @@ func (db *database) setChanges(chatID string, changes []Change) error {
 		return fmt.Errorf("begin transaction: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec("DELETE FROM chat_changes WHERE chat_id = ?", chatID); err != nil {
+	if _, err := tx.Exec("DELETE FROM file_changes WHERE chat_id = ?", chatID); err != nil {
 		return fmt.Errorf("delete changes: %w", err)
 	}
 	for _, c := range changes {
 		if _, err := tx.Exec(`
-			INSERT INTO chat_changes (chat_id, message, folder, path, before, after, mode, undone)
+			INSERT INTO file_changes (chat_id, turn, folder, path, before, after, mode, undone)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		`, chatID, c.Message, c.Folder, c.Path, c.Before, c.After, c.Mode, c.Undone); err != nil {
+		`, chatID, c.Turn, c.Folder, c.Path, c.Before, c.After, c.Mode, c.Undone); err != nil {
 			return fmt.Errorf("save change: %w", err)
 		}
 	}
@@ -963,8 +941,8 @@ func (db *database) setChanges(chatID string, changes []Change) error {
 
 func (db *database) getChanges(chatID string) ([]Change, error) {
 	rows, err := db.conn.Query(`
-		SELECT message, folder, path, before, before IS NOT NULL, after, after IS NOT NULL, mode, undone
-		FROM chat_changes WHERE chat_id = ? ORDER BY message, rowid
+		SELECT turn, folder, path, before, before IS NOT NULL, after, after IS NOT NULL, mode, undone
+		FROM file_changes WHERE chat_id = ? ORDER BY turn, rowid
 	`, chatID)
 	if err != nil {
 		return nil, fmt.Errorf("query changes: %w", err)
@@ -974,7 +952,7 @@ func (db *database) getChanges(chatID string) ([]Change, error) {
 	for rows.Next() {
 		var c Change
 		var before, after bool
-		if err := rows.Scan(&c.Message, &c.Folder, &c.Path, &c.Before, &before, &c.After, &after, &c.Mode, &c.Undone); err != nil {
+		if err := rows.Scan(&c.Turn, &c.Folder, &c.Path, &c.Before, &before, &c.After, &after, &c.Mode, &c.Undone); err != nil {
 			return nil, fmt.Errorf("scan change: %w", err)
 		}
 		// An empty file isn't a missing one.
@@ -1284,9 +1262,9 @@ func (db *database) getSettings() (Settings, error) {
 	var s Settings
 
 	err := db.conn.QueryRow(`
-		SELECT expose, survey, browser, models, agent, tools, working_dir, context_length, turbo_enabled, websearch_enabled, selected_model, sidebar_open, last_home_view, onboarding_version, think_enabled, think_level, auto_update_enabled, claude_desktop_used, codex_desktop_used
+		SELECT expose, survey, browser, models, agent, tools, working_dir, context_length, turbo_enabled, websearch_enabled, selected_model, sidebar_open, last_home_view, onboarding_version, think_enabled, think_level, auto_update_enabled, approval_mode, appearance, developer_mode
 		FROM settings
-	`).Scan(&s.Expose, &s.Survey, &s.Browser, &s.Models, &s.Agent, &s.Tools, &s.WorkingDir, &s.ContextLength, &s.TurboEnabled, &s.WebSearchEnabled, &s.SelectedModel, &s.SidebarOpen, &s.LastHomeView, &s.OnboardingVersion, &s.ThinkEnabled, &s.ThinkLevel, &s.AutoUpdateEnabled, &s.ClaudeDesktopUsed, &s.CodexDesktopUsed)
+	`).Scan(&s.Expose, &s.Survey, &s.Browser, &s.Models, &s.Agent, &s.Tools, &s.WorkingDir, &s.ContextLength, &s.TurboEnabled, &s.WebSearchEnabled, &s.SelectedModel, &s.SidebarOpen, &s.LastHomeView, &s.OnboardingVersion, &s.ThinkEnabled, &s.ThinkLevel, &s.AutoUpdateEnabled, &s.ApprovalMode, &s.Appearance, &s.DeveloperMode)
 	if err != nil {
 		return Settings{}, fmt.Errorf("get settings: %w", err)
 	}
@@ -1302,8 +1280,8 @@ func (db *database) setSettings(s Settings) error {
 
 	_, err := db.conn.Exec(`
 		UPDATE settings
-		SET expose = ?, survey = ?, browser = ?, models = ?, agent = ?, tools = ?, working_dir = ?, context_length = ?, turbo_enabled = ?, websearch_enabled = ?, selected_model = ?, sidebar_open = ?, last_home_view = ?, onboarding_version = MAX(onboarding_version, ?), think_enabled = ?, think_level = ?, auto_update_enabled = ?, claude_desktop_used = ?
-	`, s.Expose, s.Survey, s.Browser, s.Models, s.Agent, s.Tools, s.WorkingDir, s.ContextLength, s.TurboEnabled, s.WebSearchEnabled, s.SelectedModel, s.SidebarOpen, lastHomeView, s.OnboardingVersion, s.ThinkEnabled, s.ThinkLevel, s.AutoUpdateEnabled, s.ClaudeDesktopUsed)
+		SET expose = ?, survey = ?, browser = ?, models = ?, agent = ?, tools = ?, working_dir = ?, context_length = ?, turbo_enabled = ?, websearch_enabled = ?, selected_model = ?, sidebar_open = ?, last_home_view = ?, onboarding_version = MAX(onboarding_version, ?), think_enabled = ?, think_level = ?, auto_update_enabled = ?, approval_mode = ?, appearance = ?, developer_mode = ?
+	`, s.Expose, s.Survey, s.Browser, s.Models, s.Agent, s.Tools, s.WorkingDir, s.ContextLength, s.TurboEnabled, s.WebSearchEnabled, s.SelectedModel, s.SidebarOpen, lastHomeView, s.OnboardingVersion, s.ThinkEnabled, s.ThinkLevel, s.AutoUpdateEnabled, s.ApprovalMode, s.Appearance, s.DeveloperMode)
 	if err != nil {
 		return fmt.Errorf("set settings: %w", err)
 	}
@@ -1312,26 +1290,6 @@ func (db *database) setSettings(s Settings) error {
 
 func (db *database) markOnboardingCompleted() error {
 	_, err := db.conn.Exec("UPDATE settings SET onboarding_version = MAX(onboarding_version, ?)", CurrentOnboardingVersion)
-	return err
-}
-
-func (db *database) getChatSettings() (string, error) {
-	var s string
-	if err := db.conn.QueryRow("SELECT chat_settings FROM settings").Scan(&s); err != nil {
-		return "", fmt.Errorf("get chat settings: %w", err)
-	}
-	return s, nil
-}
-
-func (db *database) setChatSettings(s string) error {
-	if _, err := db.conn.Exec("UPDATE settings SET chat_settings = ?", s); err != nil {
-		return fmt.Errorf("set chat settings: %w", err)
-	}
-	return nil
-}
-
-func (db *database) markCodexDesktopUsed() error {
-	_, err := db.conn.Exec(`UPDATE settings SET codex_desktop_used = 1`)
 	return err
 }
 

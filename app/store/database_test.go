@@ -221,41 +221,6 @@ func TestOnboardingVersionDefaultsAndMigration(t *testing.T) {
 	})
 }
 
-func TestClaudeDesktopUsedDefaultsAndMigration(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "claude-history.db")
-	db, err := newDatabase(dbPath)
-	if err != nil {
-		t.Fatalf("failed to create database: %v", err)
-	}
-	defer db.Close()
-
-	settings, err := db.getSettings()
-	if err != nil {
-		t.Fatalf("failed to read settings: %v", err)
-	}
-	if settings.ClaudeDesktopUsed {
-		t.Fatal("expected fresh installs to have no Claude Desktop history")
-	}
-
-	if _, err := db.conn.Exec(`
-		ALTER TABLE settings DROP COLUMN claude_desktop_used;
-		UPDATE settings SET schema_version = 17;
-	`); err != nil {
-		t.Fatalf("failed to seed v17 settings row: %v", err)
-	}
-	if err := db.migrate(); err != nil {
-		t.Fatalf("migration from v17 to v18 failed: %v", err)
-	}
-
-	settings, err = db.getSettings()
-	if err != nil {
-		t.Fatalf("failed to read migrated settings: %v", err)
-	}
-	if settings.ClaudeDesktopUsed {
-		t.Fatal("expected existing installs to start with no inferred Claude Desktop history")
-	}
-}
-
 func TestChatDeletionWithCascade(t *testing.T) {
 	t.Run("chat deletion cascades to related messages", func(t *testing.T) {
 		tmpDir := t.TempDir()
@@ -289,7 +254,7 @@ func TestChatDeletionWithCascade(t *testing.T) {
 		}
 
 		// Save the chat with messages
-		if err := db.saveChat(testChat); err != nil {
+		if err := db.saveChat(testChat, 0); err != nil {
 			t.Fatalf("failed to save test chat: %v", err)
 		}
 
@@ -564,41 +529,6 @@ func loadV2Schema(t *testing.T, dbPath string) *database {
 	return &database{conn: conn}
 }
 
-func TestCodexDesktopUsedMigration(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "codex-intro.db")
-	db, err := newDatabase(dbPath)
-	if err != nil {
-		t.Fatalf("failed to create database: %v", err)
-	}
-	defer db.Close()
-
-	settings, err := db.getSettings()
-	if err != nil {
-		t.Fatalf("failed to read settings: %v", err)
-	}
-	if settings.CodexDesktopUsed {
-		t.Fatal("expected fresh installs to have no ChatGPT intro acknowledgment")
-	}
-
-	if _, err := db.conn.Exec(`
-		ALTER TABLE settings DROP COLUMN codex_desktop_used;
-		UPDATE settings SET schema_version = 18;
-	`); err != nil {
-		t.Fatalf("failed to seed v18 settings row: %v", err)
-	}
-	if err := db.migrate(); err != nil {
-		t.Fatalf("migration from v18 to v19 failed: %v", err)
-	}
-
-	settings, err = db.getSettings()
-	if err != nil {
-		t.Fatalf("failed to read migrated settings: %v", err)
-	}
-	if settings.CodexDesktopUsed {
-		t.Fatal("expected existing installs to start with no inferred ChatGPT intro acknowledgment")
-	}
-}
-
 // TestFolderAndChanges checks a chat keeps its folder and the files its
 // replies changed, telling an empty file from a missing one, and that they
 // go with the chat.
@@ -608,16 +538,12 @@ func TestFolderAndChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.saveChat(Chat{ID: "a", Title: "A", CreatedAt: time.Now(), Folder: "/work"}); err != nil {
-		t.Fatal(err)
-	}
-	// Saving a chat that doesn't say leaves its folder.
-	if err := db.saveChat(Chat{ID: "a", Title: "A", CreatedAt: time.Now()}); err != nil {
+	if err := db.saveChat(Chat{ID: "a", Title: "A", CreatedAt: time.Now(), Folder: "/work", Pinned: true}, 0); err != nil {
 		t.Fatal(err)
 	}
 	want := []Change{
-		{Message: 0, Folder: "/work", Path: "new.txt", After: []byte{}, Mode: 0o600},
-		{Message: 1, Folder: "/work", Path: "old.txt", Before: []byte("was"), After: nil, Mode: 0o644, Undone: true},
+		{Turn: 0, Folder: "/work", Path: "new.txt", After: []byte{}, Mode: 0o600},
+		{Turn: 1, Folder: "/work", Path: "old.txt", Before: []byte("was"), After: nil, Mode: 0o644, Undone: true},
 	}
 	if err := db.setChanges("a", want); err != nil {
 		t.Fatal(err)
@@ -629,10 +555,10 @@ func TestFolderAndChanges(t *testing.T) {
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("changes (-want +got):\n%s", diff)
 	}
-	if chat, err := db.getChat("a"); err != nil || chat.Folder != "/work" {
+	if chat, err := db.getChat("a"); err != nil || chat.Folder != "/work" || !chat.Pinned || chat.Archived {
 		t.Errorf("chat = %+v, %v", chat, err)
 	}
-	if list, err := db.getAllChats(); err != nil || len(list) != 1 || list[0].Folder != "/work" {
+	if list, err := db.getAllChats(); err != nil || len(list) != 1 || list[0].Folder != "/work" || !list[0].Pinned || list[0].Archived {
 		t.Errorf("list = %+v, %v", list, err)
 	}
 	if err := db.deleteChat("a"); err != nil {
@@ -640,5 +566,55 @@ func TestFolderAndChanges(t *testing.T) {
 	}
 	if got, _ := db.getChanges("a"); len(got) != 0 {
 		t.Errorf("a deleted chat left its changes: %+v", got)
+	}
+}
+
+// TestMigrationToV23 checks chats and settings carry on from the last release,
+// and from test builds that had some of the columns, and that the cached account
+// goes.
+func TestMigrationToV23(t *testing.T) {
+	for version, seed := range map[int]string{
+		19: ``,
+		22: `ALTER TABLE settings ADD COLUMN chat_settings TEXT NOT NULL DEFAULT ''; ALTER TABLE chats ADD COLUMN folder TEXT NOT NULL DEFAULT ''`,
+	} {
+		db, err := newDatabase(filepath.Join(t.TempDir(), "db.sqlite"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.conn.Exec(fmt.Sprintf(`
+			ALTER TABLE settings DROP COLUMN approval_mode;
+			ALTER TABLE settings DROP COLUMN appearance;
+			ALTER TABLE settings DROP COLUMN developer_mode;
+			ALTER TABLE chats DROP COLUMN folder;
+			ALTER TABLE chats DROP COLUMN pinned;
+			ALTER TABLE chats DROP COLUMN archived;
+			DROP TABLE file_changes;
+			CREATE TABLE users (name TEXT, email TEXT);
+			INSERT INTO users VALUES ('Sam', 'sam@example.com');
+			INSERT INTO chats (id, title) VALUES ('a', 'A');
+			INSERT INTO messages (chat_id, role, content) VALUES ('a', 'user', 'hi');
+			UPDATE settings SET selected_model = 'llama4', schema_version = %d;
+			%s
+		`, version, seed)); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.init(); err != nil {
+			t.Fatalf("from version %d: %v", version, err)
+		}
+		settings, err := db.getSettings()
+		if err != nil || settings.SelectedModel != "llama4" || settings.ApprovalMode != "ask" || settings.Appearance != "" || settings.DeveloperMode {
+			t.Errorf("from version %d, settings = %+v, %v", version, settings, err)
+		}
+		chat, err := db.getChat("a")
+		if err != nil || chat.Folder != "" || chat.Pinned || chat.Archived || len(chat.Messages) != 1 {
+			t.Errorf("from version %d, chat = %+v, %v", version, chat, err)
+		}
+		if err := db.setChanges("a", []Change{{Folder: "/work", Path: "a.txt"}}); err != nil {
+			t.Errorf("from version %d: %v", version, err)
+		}
+		if n := countRows(t, db, "sqlite_master WHERE name = 'users'"); n != 0 {
+			t.Errorf("from version %d, the cached account is still there", version)
+		}
 	}
 }

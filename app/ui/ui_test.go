@@ -733,7 +733,7 @@ func TestOldAppChats(t *testing.T) {
 	if err := s.Store.SetChat(store.Chat{ID: "old", Title: "Trip plans", CreatedAt: at, Messages: []store.Message{
 		{Role: "user", Content: "plan my trip", CreatedAt: at, Attachments: files},
 		{Role: "assistant", Content: "Here's a plan.", Model: "gpt-oss:20b", CreatedAt: at},
-	}}); err != nil {
+	}}, 0); err != nil {
 		t.Fatal(err)
 	}
 

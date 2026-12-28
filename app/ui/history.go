@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -41,6 +42,10 @@ type history struct {
 	mu      sync.Mutex
 	pending map[string]bool
 	timer   *time.Timer
+	// saving is held while chats are saved. saved are the messages of those in
+	// the middle of a reply as they were last saved.
+	saving sync.Mutex
+	saved  map[string][]store.Message
 	// closed says the app is quitting, and the chats are kept as they are.
 	closed bool
 }
@@ -49,7 +54,7 @@ type history struct {
 const saveDelay = 500 * time.Millisecond
 
 func newHistory(st *store.Store) *history {
-	return &history{store: st, pending: make(map[string]bool)}
+	return &history{store: st, pending: make(map[string]bool), saved: make(map[string][]store.Message)}
 }
 
 // changed says a chat's transcript changed. It's saved soon after.
@@ -71,12 +76,19 @@ func (h *history) flush() {
 	ids := h.pending
 	h.pending, h.timer = make(map[string]bool), nil
 	h.mu.Unlock()
+	h.saving.Lock()
+	defer h.saving.Unlock()
 	for id := range ids {
 		c, blocks, changes, ok := h.chats.kept(id)
 		if !ok {
 			continue
 		}
-		err := h.store.SetChat(toChat(c, blocks))
+		chat := toChat(c, blocks)
+		err := h.store.SetChat(chat, alike(h.saved[id], chat.Messages))
+		delete(h.saved, id)
+		if err == nil && c.Status == "working" {
+			h.saved[id] = chat.Messages
+		}
 		if err == nil && changes != nil {
 			err = h.store.SetChanges(id, changes)
 		}
@@ -84,6 +96,15 @@ func (h *history) flush() {
 			slog.Warn("couldn't save a chat", "chat", id, "error", err)
 		}
 	}
+}
+
+// alike is how many messages at the start of a chat are as they were.
+func alike(was, now []store.Message) int {
+	n := 0
+	for n < min(len(was), len(now)) && reflect.DeepEqual(was[n], now[n]) {
+		n++
+	}
+	return n
 }
 
 // close keeps the chats as they are now, so a reply that's cut off by quitting

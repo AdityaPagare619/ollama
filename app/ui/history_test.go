@@ -41,7 +41,7 @@ func TestHistoryKeepsBlocks(t *testing.T) {
 		{Kind: "end", Model: "glm-5.3:cloud", Time: at},
 	}
 	c := chat{ID: "c1", Title: "The cart", Folder: "/work", Created: time.UnixMilli(at)}
-	if err := st.SetChat(toChat(c, blocks)); err != nil {
+	if err := st.SetChat(toChat(c, blocks), 0); err != nil {
 		t.Fatal(err)
 	}
 	got, back, said, _, err := h.read("c1")
@@ -90,7 +90,7 @@ func TestHistorySettlesSteps(t *testing.T) {
 		{Kind: "tool", Name: "write", State: "waiting"},
 		{Kind: "tool", Name: "bash", State: "running"},
 	}
-	if err := st.SetChat(toChat(chat{ID: "c1", Created: time.Now()}, blocks)); err != nil {
+	if err := st.SetChat(toChat(chat{ID: "c1", Created: time.Now()}, blocks), 0); err != nil {
 		t.Fatal(err)
 	}
 	_, back, said, _, err := newHistory(st).read("c1")
@@ -128,7 +128,7 @@ func TestHistoryReadsOldChats(t *testing.T) {
 		{Role: "user", Content: "what's this?", Attachments: []store.File{{Filename: "photo.png", Data: pic.Bytes()}}},
 		{Role: "assistant", Content: "A black square.", Model: "gemma4"},
 	}}
-	if err := st.SetChat(old); err != nil {
+	if err := st.SetChat(old, 0); err != nil {
 		t.Fatal(err)
 	}
 	_, blocks, said, _, err := newHistory(st).read("old")
@@ -186,7 +186,7 @@ func TestHistoryReadsBrowsing(t *testing.T) {
 		calls("browser.open", `{"id":9}`),
 		{Role: "tool", Content: "Error: no such link"},
 		{Role: "assistant", Content: "So it is 【1†L1】【1†L2-L3】【2†L1】, I think【0†a】."},
-	}}); err != nil {
+	}}, 0); err != nil {
 		t.Fatal(err)
 	}
 	_, blocks, _, _, err := newHistory(st).read("old")
@@ -215,7 +215,7 @@ func TestHistoryReadsBrowsing(t *testing.T) {
 func TestHistoryNamesOldChats(t *testing.T) {
 	st := &store.Store{DBPath: filepath.Join(t.TempDir(), "db.sqlite")}
 	defer st.Close()
-	if err := st.SetChat(store.Chat{ID: "old", CreatedAt: time.Now(), Messages: []store.Message{{Role: "user", Content: "What is **pi**?\nBriefly."}}}); err != nil {
+	if err := st.SetChat(store.Chat{ID: "old", CreatedAt: time.Now(), Messages: []store.Message{{Role: "user", Content: "What is **pi**?\nBriefly."}}}, 0); err != nil {
 		t.Fatal(err)
 	}
 	h := newHistory(st)
