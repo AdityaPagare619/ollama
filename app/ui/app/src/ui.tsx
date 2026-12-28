@@ -403,40 +403,15 @@ export const drag = {
   },
 };
 
-const special: Record<string, string> = {
-  gpt: "GPT",
-  oss: "OSS",
-  glm: "GLM",
-  deepseek: "DeepSeek",
-  minimax: "MiniMax",
-  pplx: "Perplexity",
-  mimo: "MiMo",
-  hy4: "HY4",
-};
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 // isCloud says whether a model runs in Ollama Cloud, by its name.
 export const isCloud = (name = "") => /(:cloud|-cloud)$/.test(name);
 
-// modelName is how a model is named: "gemma4:12b" is "Gemma 4 (12B)",
-// "glm-5.4:cloud" is "GLM 5.4", and "hf.co/someone/Tuned-8B-GGUF:Q4_K_M" is
-// "Tuned 8B".
-export function modelName(raw = ""): string {
-  const [name, tag = ""] = raw.replace(/(:cloud|-cloud)$/, "").split(":");
-  const base = name.replace(/^.*\/|-gguf$/gi, "");
-  let family = base
-    .split("-")
-    .map((t) => {
-      if (special[t]) return special[t];
-      const m = /^([a-z]{3,})(\d[\d.]*)$/.exec(t);
-      if (m) return (special[m[1]] ?? capital(m[1])) + " " + m[2];
-      return capital(t);
-    })
-    .join(" ");
-  if (base === "gpt-oss") family = "GPT-OSS";
-  const size = tag.split("-").find((t) => /^e?\d+(\.\d+)?[bm]$/.test(t));
-  return size ? `${family} (${size.toUpperCase()})` : family;
-}
+// modelName is a model as Ollama names it, but for its cloud and latest tags:
+// "glm-5.4:cloud" is "glm-5.4", as catalog.Label has it in Go.
+export const modelName = (name = "") =>
+  name.replace(/(:cloud|-cloud|:latest)$/, "");
 
 export function effortName(e = ""): string {
   return e === "xhigh" ? "Extra high" : capital(e);

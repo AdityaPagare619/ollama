@@ -294,7 +294,7 @@ func TestDownload(t *testing.T) {
 	finish <- `{"error":"pull model manifest: file does not exist"}`
 	send("five", "big")
 	b := waitFor(t, s, c.ID, func(b Block) bool { return b.Kind == "error" })
-	if b.Problem == nil || b.Text != "Couldn't download Big. There's no model by that name." {
+	if b.Problem == nil || b.Text != "Couldn't download big. There's no model by that name." {
 		t.Errorf("it says %q, %+v", b.Text, b.Problem)
 	}
 }
@@ -328,9 +328,9 @@ func TestProblems(t *testing.T) {
 		out               bool
 		asked             int32
 	}{
-		{"glm-5.4:cloud", "", "Sign in to use GLM 5.4. An account is free. Cloud models require a plan or usage credits.", true, 0},
-		{"glm-5.4:cloud", "", "GLM 5.4 requires a plan or usage credits.", false, 1},
-		{"fake", tiny, "Fake can't see images.", true, 0},
+		{"glm-5.4:cloud", "", "Sign in to use glm-5.4. An account is free. Cloud models require a plan or usage credits.", true, 0},
+		{"glm-5.4:cloud", "", "glm-5.4 requires a plan or usage credits.", false, 1},
+		{"fake", tiny, "fake can't see images.", true, 0},
 	} {
 		s.signedOut.Store(tt.out)
 		asked.Store(0)

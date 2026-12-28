@@ -343,7 +343,7 @@ const sample: Snapshot = {
 const models = [
   {
     name: "gemma4:12b",
-    label: "Gemma 4 12B",
+    label: "gemma4:12b",
     description: "Fast on this computer",
     cloud: false,
     installed: true,
@@ -352,7 +352,7 @@ const models = [
   },
   {
     name: "qwen3.6:27b",
-    label: "Qwen 3.6 27B",
+    label: "qwen3.6:27b",
     description: "Stronger at code",
     cloud: false,
     installed: false,
@@ -361,7 +361,7 @@ const models = [
   },
   {
     name: "glm-5.3:cloud",
-    label: "GLM 5.3",
+    label: "glm-5.3",
     description: "In Ollama's cloud",
     cloud: true,
     installed: false,
@@ -879,7 +879,7 @@ export function fake(emit: (e: Event) => void) {
             : undefined,
       })),
     });
-    status("working", "Loading Gemma 4 12B");
+    status("working", "Loading gemma4:12b");
     // Stopping closes the reply as it is.
     const watch = setInterval(() => {
       if (on()) return;

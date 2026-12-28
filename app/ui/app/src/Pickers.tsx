@@ -192,13 +192,6 @@ export function ModelMenu() {
     if (!p || p.done) return undefined;
     return percent(p);
   };
-  // which tells a model from another that goes by the same name, and isn't in
-  // the cloud, as its mark says that.
-  const which = (m: Model) =>
-    !m.cloud &&
-    all.some((o) => o !== m && modelName(o.name) === modelName(m.name))
-      ? (m.name.split(":")[1] ?? "latest")
-      : undefined;
   const mark = (m: Model) => {
     const downloads = !m.cloud && !m.installed && !progress(m);
     if (!m.cloud && !downloads) return null;
@@ -235,14 +228,14 @@ export function ModelMenu() {
       </button>
       {open && (
         <Layer onClose={close}>
-          <Panel ref={menuBox} className="min-w-[240px]">
+          <Panel ref={menuBox} className="max-w-[320px] min-w-[240px]">
             {!list && <Row label="Finding models…" />}
             {picks.map((m, i) => (
               <Row
                 key={m.name}
-                label={modelName(m.name)}
+                label={m.label || m.name}
                 tag={mark(m)}
-                value={progress(m) ?? which(m)}
+                value={progress(m)}
                 checked={m.name === prefs.model}
                 hotkey={String(i + 1)}
                 onHover={show("")}

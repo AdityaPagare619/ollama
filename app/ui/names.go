@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"cmp"
 	"context"
 	"log/slog"
 	"regexp"
@@ -13,44 +12,11 @@ import (
 	"unicode"
 
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/app/catalog"
 )
 
-// special are words a model's name spells its own way.
-var special = map[string]string{"gpt": "GPT", "oss": "OSS", "glm": "GLM", "deepseek": "DeepSeek", "minimax": "MiniMax", "pplx": "Perplexity", "mimo": "MiMo", "hy4": "HY4"}
-
-var (
-	wordNumber = regexp.MustCompile(`^([a-z]{3,})(\d[\d.]*)$`)
-	sizeTag    = regexp.MustCompile(`^e?\d+(\.\d+)?[bm]$`)
-	fromWhere  = regexp.MustCompile(`^.*/|(?i:-gguf)$`)
-)
-
-// modelName is a model as the page names it, as modelName in ui.tsx does:
-// "gemma4:12b" is "Gemma 4 (12B)", "glm-5.4:cloud" is "GLM 5.4", and
-// "hf.co/someone/Tuned-8B-GGUF:Q4_K_M" is "Tuned 8B".
-func modelName(raw string) string {
-	base, tag, _ := strings.Cut(strings.TrimSuffix(strings.TrimSuffix(raw, ":cloud"), "-cloud"), ":")
-	base = fromWhere.ReplaceAllString(base, "")
-	words := strings.Split(base, "-")
-	for i, w := range words {
-		if s, ok := special[w]; ok {
-			words[i] = s
-		} else if m := wordNumber.FindStringSubmatch(w); m != nil {
-			words[i] = cmp.Or(special[m[1]], capital(m[1])) + " " + m[2]
-		} else {
-			words[i] = capital(w)
-		}
-	}
-	family := strings.Join(words, " ")
-	if base == "gpt-oss" {
-		family = "GPT-OSS"
-	}
-	for _, t := range strings.Split(tag, "-") {
-		if sizeTag.MatchString(t) {
-			return family + " (" + strings.ToUpper(t) + ")"
-		}
-	}
-	return family
-}
+// modelName is a model as the page names it, as modelName in ui.tsx does.
+func modelName(name string) string { return catalog.Label(name) }
 
 func capital(s string) string {
 	if s == "" {

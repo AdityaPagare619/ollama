@@ -365,7 +365,7 @@ func TestUnfinished(t *testing.T) {
 	handle[any](t, s, "chat.send", map[string]any{"id": id, "text": "say nothing"})
 	waitFor(t, s, id, ended)
 	snap := handle[Snapshot](t, s, "chat.open", map[string]string{"id": id})
-	if b := snap.Blocks[1]; blockKinds(snap.Blocks) != "user error end" || b.Problem == nil || b.Problem.Title != "Fake didn't answer" {
+	if b := snap.Blocks[1]; blockKinds(snap.Blocks) != "user error end" || b.Problem == nil || b.Problem.Title != "fake didn't answer" {
 		t.Fatalf("a reply with nothing in it is %+v", snap.Blocks)
 	}
 	handle[PutBack](t, s, "chat.edit", map[string]any{"id": id, "block": snap.Blocks[0].ID, "text": "stop short", "again": true})

@@ -32,7 +32,7 @@ December 25, 2026
 
 Plan it
 
-**Gemma 4 (12B)**
+**gemma4:12b**
 
 *Read notes.md*
 
@@ -46,7 +46,7 @@ Alfama.
 
 Thanks
 
-**GLM 5.4**
+**glm-5.4**
 
 Enjoy!
 `
