@@ -21,6 +21,7 @@ import {
   setFolder,
   setPrefs,
   setWorktree,
+  signedOut,
   useKept,
   useStore,
   autoWorks,
@@ -149,12 +150,17 @@ export function ModelMenu() {
   // The picks are the models used last: the one in use, then those of the
   // latest chats, and until there are enough, those recommended for this
   // computer. They show biggest first, as More models does, so a pick keeps
-  // its number as others are picked.
+  // its number as others are picked. Signed out, cloud ones are only in More
+  // models, but for the one in use.
   const all = useModels();
+  const out = useStore(signedOut);
+  const offered = all.filter(
+    (m) => !out || !m.cloud || m.name === prefs?.model,
+  );
   const last: string[] = [];
   const use = (name = "") => {
     name = name.replace(/:latest$/, "");
-    if (!last.includes(name) && all.some((m) => m.name === name)) {
+    if (!last.includes(name) && offered.some((m) => m.name === name)) {
       last.push(name);
     }
   };
@@ -235,7 +241,7 @@ export function ModelMenu() {
                 key={m.name}
                 label={m.label || m.name}
                 tag={mark(m)}
-                value={progress(m)}
+                value={progress(m) ?? gigabytes(m.download)}
                 checked={m.name === prefs.model}
                 hotkey={String(i + 1)}
                 onHover={show("")}

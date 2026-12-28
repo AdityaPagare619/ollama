@@ -16,7 +16,7 @@ import (
 )
 
 // modelName is a model as the page names it, as modelName in ui.tsx does.
-func modelName(name string) string { return catalog.Label(name) }
+func modelName(name string) string { return catalog.Said(name) }
 
 func capital(s string) string {
 	if s == "" {

@@ -217,12 +217,10 @@ export type Ollama = {
 export type Model = {
   name: string;
   label: string;
-  description?: string;
   cloud: boolean;
   installed: boolean;
   size?: number;
-  context?: number;
-  plan?: string;
+  download?: number;
   recommended?: boolean;
   also?: string[];
 };

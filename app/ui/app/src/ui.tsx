@@ -11,6 +11,7 @@ import {
 } from "react";
 import { call } from "./bridge";
 import { Icon, type Weight } from "./icons";
+import { labelOf } from "./store";
 import type { Attached, Model, Pull, Summary } from "./types";
 
 // The pieces every screen is made of: icons, pills and
@@ -411,7 +412,7 @@ export const isCloud = (name = "") => /(:cloud|-cloud)$/.test(name);
 // modelName is a model as Ollama names it, but for its cloud and latest tags:
 // "glm-5.4:cloud" is "glm-5.4", as catalog.Label has it in Go.
 export const modelName = (name = "") =>
-  name.replace(/(:cloud|-cloud|:latest)$/, "");
+  labelOf(name) ?? name.replace(/(:cloud|-cloud|:latest)$/, "");
 
 export function effortName(e = ""): string {
   return e === "xhigh" ? "Extra high" : capital(e);

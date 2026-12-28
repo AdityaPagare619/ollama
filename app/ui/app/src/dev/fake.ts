@@ -344,7 +344,6 @@ const models = [
   {
     name: "gemma4:12b",
     label: "gemma4:12b",
-    description: "Fast on this computer",
     cloud: false,
     installed: true,
     size: 8.1e9,
@@ -353,7 +352,6 @@ const models = [
   {
     name: "qwen3.6:27b",
     label: "qwen3.6:27b",
-    description: "Stronger at code",
     cloud: false,
     installed: false,
     size: 17e9,
@@ -362,7 +360,6 @@ const models = [
   {
     name: "glm-5.3:cloud",
     label: "glm-5.3",
-    description: "In Ollama's cloud",
     cloud: true,
     installed: false,
     recommended: true,

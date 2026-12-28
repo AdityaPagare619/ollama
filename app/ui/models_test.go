@@ -53,8 +53,8 @@ func TestLookUp(t *testing.T) {
 	find := func(text string) string {
 		var names []string
 		for _, m := range handle[ModelList](t, s, "model.list", nil).Models {
-			if m.Installed || m.Name != "fake" {
-				t.Errorf("listed %+v, not just the model in use", m)
+			if m.Installed || !m.Recommended && m.Name != "fake" {
+				t.Errorf("listed %+v, besides the recommended models and the one in use", m)
 			}
 		}
 		for _, m := range handle[[]struct{ Name string }](t, s, "model.find", map[string]string{"text": text}) {
@@ -355,11 +355,8 @@ const tiny = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
 // cloud would suit the computer better.
 func TestFirstModelWithoutCloud(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/tags":
+		if r.URL.Path == "/api/tags" {
 			fmt.Fprint(w, `{"models":[{"name":"tiny:latest","size":2000000000}]}`)
-		case "/api/experimental/model-recommendations":
-			fmt.Fprint(w, `{"recommendations":[{"model":"glm-5.4:cloud"},{"model":"big","vram_bytes":12000000000}]}`)
 		}
 	}))
 	defer ts.Close()
@@ -370,7 +367,7 @@ func TestFirstModelWithoutCloud(t *testing.T) {
 	settings, _ := s.Store.Settings()
 	settings.SelectedModel = ""
 	s.Store.SetSettings(settings)
-	for off, want := range map[string]string{"": "glm-5.4:cloud", "1": "tiny"} {
+	for off, want := range map[string]string{"": "kimi-k3.1-pro:cloud", "1": "tiny"} {
 		t.Setenv("OLLAMA_NO_CLOUD", off)
 		if got := s.prefs(t.Context()).Model; got != want {
 			t.Errorf("with OLLAMA_NO_CLOUD=%s, the model = %q, want %q", off, got, want)

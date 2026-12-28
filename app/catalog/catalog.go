@@ -1,15 +1,16 @@
-// Package catalog is the list of models a person picks from, the same in the
-// app and the terminal: a few recommended models, each running on this
-// computer when it can and in Ollama's cloud when it can't, then the other
-// models here.
+// Package catalog is the list of models a person picks from: recommended ones,
+// each running on this computer when it can and in Ollama's cloud when it can't,
+// then the other models here.
 package catalog
 
 import (
 	"cmp"
+	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/ollama/ollama/api"
+	"github.com/ollama/ollama/format"
 	"github.com/ollama/ollama/internal/modelref"
 	"github.com/ollama/ollama/types/model"
 )
@@ -18,40 +19,70 @@ import (
 type Model struct {
 	Name string `json:"name"`
 	// Label is the name to show.
-	Label       string `json:"label"`
-	Description string `json:"description,omitempty"`
+	Label string `json:"label"`
 	// Cloud models run in Ollama's cloud, and the rest on this computer.
 	Cloud     bool `json:"cloud"`
 	Installed bool `json:"installed"`
 	// Size is what a local model takes: its download once installed, or
 	// before that the memory it needs.
-	Size    int64 `json:"size,omitempty"`
-	Context int   `json:"context,omitempty"`
-	// Plan is the plan a cloud model needs past free use, such as "pro".
-	Plan        string `json:"plan,omitempty"`
-	Recommended bool   `json:"recommended,omitempty"`
+	Size int64 `json:"size,omitempty"`
+	// Download is how big a recommended model that isn't here is to download.
+	Download    int64 `json:"download,omitempty"`
+	Recommended bool  `json:"recommended,omitempty"`
 	// Also are other names the same model has here.
 	Also []string `json:"also,omitempty"`
 }
 
-// maxRecommended is how many models the list recommends.
-const maxRecommended = 5
-
 // Catalog is what to pick from.
 type Catalog struct {
-	// Recommended are the few models to start with, the suggested one
+	// Recommended are the models to start with, the suggested one
 	// first. Each runs here if this computer can run it or has it, and in
 	// Ollama's cloud if it can't.
 	Recommended []Model `json:"recommended"`
 	// Others are the rest of the models here, newest first.
 	Others []Model `json:"others"`
-	// Larger is set when recommended models are too big to run here and
-	// have no cloud version, so they're left out.
-	Larger bool `json:"larger,omitempty"`
+}
 
-	// more are recommended models past the few shown, which Find still
-	// finds.
-	more []Model
+// recommended are the models the app recommends: those in Ollama's cloud, then
+// those that run here, with the memory each needs.
+var recommended = []api.ModelRecommendation{
+	{Model: "kimi-k3.1-pro:cloud"},
+	{Model: "glm-5.4:cloud"},
+	{Model: "inkling-2-small:cloud"},
+	{Model: "deepseek-v4.1-flash:cloud"},
+	{Model: "mistral-5-nano", VRAMBytes: 60 * format.GigaByte},
+	{Model: "qwen4", VRAMBytes: 40 * format.GigaByte},
+	{Model: "inkling-2-mini", VRAMBytes: 22 * format.GigaByte},
+	{Model: "gemma4:12b", VRAMBytes: 11 * format.GigaByte},
+	{Model: "gemma4:e4b", VRAMBytes: 7 * format.GigaByte},
+	{Model: "gemma4:e2b", VRAMBytes: 4 * format.GigaByte},
+}
+
+// starters are the models to start with, best first: the first that fits. The
+// build of gemma4:e2b that Macs get by that name doesn't fit those with 8 GB,
+// so they have the smaller one.
+var starters = []string{"inkling-2-mini", "gemma4:e4b", "gemma4:e2b", smallMacModel}
+
+const smallMacModel = "gemma4:e2b-it-q4_K_M"
+
+// downloads are how big the recommended models are to download: most computers'
+// builds, and those Macs get by the same names.
+var downloads = map[string][2]int64{
+	"mistral-5-nano": {53_016_193_764, 53_809_117_513},
+	"qwen4":          {36_981_025_185, 36_682_127_319},
+	"inkling-2-mini": {19_019_130_070, 19_569_275_529},
+	"gemma4:12b":     {8_021_618_699, 7_714_091_072},
+	"gemma4:e4b":     {6_583_656_264, 9_461_575_918},
+	"gemma4:e2b":     {4_587_156_264, 7_476_594_888},
+	smallMacModel:    {4_587_156_264, 4_587_156_264},
+}
+
+// Download is how big a recommended model is to download here, or 0 for others.
+func Download(name string) int64 {
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		return downloads[name][1]
+	}
+	return downloads[name][0]
 }
 
 // Room is what a computer has to run models with.
@@ -61,6 +92,16 @@ type Room struct {
 	Bytes uint64
 	// CPU says there's no GPU, so big models are slow even if they fit.
 	CPU bool
+}
+
+// New is the catalog for a computer with this room and these models.
+func New(installed []api.ListModelResponse, room Room) Catalog {
+	models := slices.Clone(recommended)
+	if runtime.GOOS == "darwin" && room.Bytes > 0 && room.Bytes < 8*format.GigaByte {
+		i := slices.IndexFunc(models, func(m api.ModelRecommendation) bool { return m.Model == "gemma4:e2b" })
+		models[i].Model = smallMacModel
+	}
+	return Build(installed, models, room)
 }
 
 // Build lists the recommended models, placed by what this computer has and
@@ -92,16 +133,18 @@ func Build(installed []api.ListModelResponse, recommended []api.ModelRecommendat
 	seen := make(map[string]bool)
 	for _, r := range recommended {
 		name := Short(r.Model)
-		m := Model{Name: name, Label: Label(name), Description: r.Description, Context: r.ContextLength, Plan: r.RequiredPlan, Recommended: true, Cloud: IsCloud(name), Size: r.VRAMBytes}
+		m := Model{Name: name, Label: Label(name), Recommended: true, Cloud: IsCloud(name), Size: r.VRAMBytes}
+		if name == smallMacModel {
+			m.Label = "gemma4:e2b"
+		}
 		switch h, here := have[Label(name)]; {
 		case here && !isCloud(h):
 			// One here runs here.
-			m.Name, m.Cloud, m.Plan, m.Installed, m.Size = Label(name), false, "", true, h.Size
+			m.Name, m.Cloud, m.Installed, m.Size = Label(name), false, true, h.Size
 		case m.Cloud:
 			m.Installed = here
 		case !Fits(m.Size, room.Bytes):
 			// Too big here: its cloud version, if it has one.
-			c.Larger = true
 			cloudName, ok := cloud[name]
 			if !ok {
 				continue
@@ -115,6 +158,9 @@ func Build(installed []api.ListModelResponse, recommended []api.ModelRecommendat
 		if m.Cloud {
 			remote = append(remote, m)
 		} else {
+			if !m.Installed {
+				m.Download = Download(name)
+			}
 			local = append(local, m)
 		}
 	}
@@ -125,14 +171,6 @@ func Build(installed []api.ListModelResponse, recommended []api.ModelRecommendat
 	if s, ok := c.suggest(room); ok {
 		i := slices.IndexFunc(c.Recommended, func(m Model) bool { return m.Name == s.Name })
 		c.Recommended = slices.Insert(slices.Delete(c.Recommended, i, i+1), 0, s)
-	}
-	if len(c.Recommended) > maxRecommended {
-		c.more = c.Recommended[maxRecommended:]
-		c.Recommended = c.Recommended[:maxRecommended]
-		seen = make(map[string]bool)
-		for _, m := range c.Recommended {
-			seen[m.Name] = true
-		}
 	}
 
 	var others []api.ListModelResponse
@@ -176,7 +214,7 @@ func (c Catalog) All() []Model {
 // Find looks up a model by name.
 func (c Catalog) Find(name string) (Model, bool) {
 	name = Short(name)
-	for _, m := range slices.Concat(c.All(), c.more) {
+	for _, m := range c.All() {
 		if m.Name == name {
 			return m, true
 		}
@@ -194,27 +232,31 @@ func (c Catalog) Suggested() (Model, bool) {
 
 // suggest picks the model to start with, which runs privately and needs no
 // account where it can: the largest recommended model already here, or else the
-// largest that fits, or without a GPU, the smallest, or else the first in the
+// first of starters that fits, or else any that fits, or else the first in the
 // cloud.
 func (c Catalog) suggest(room Room) (Model, bool) {
-	var here, fits Model
+	var here Model
 	for _, m := range c.Recommended {
-		switch {
-		case m.Cloud:
-		case m.Installed:
-			if m.Size > here.Size && Fits(m.Size, room.Bytes) {
-				here = m
-			}
-		case fits.Name == "" || (m.Size > fits.Size) != room.CPU:
-			fits = m
+		if !m.Cloud && m.Installed && m.Size > here.Size && Fits(m.Size, room.Bytes) {
+			here = m
 		}
 	}
-	for _, m := range append([]Model{here, fits}, c.Recommended...) {
-		if m.Name != "" {
+	if here.Name != "" {
+		return here, true
+	}
+	for _, name := range starters {
+		if (room.CPU || room.Bytes == 0) && name == starters[0] {
+			// It's slow without a GPU, and big if that isn't known.
+			continue
+		}
+		if m, ok := c.Find(name); ok && m.Recommended {
 			return m, true
 		}
 	}
-	return Model{}, false
+	if len(c.Recommended) == 0 {
+		return Model{}, false
+	}
+	return c.Recommended[0], true
 }
 
 // IsCloud reports whether a model's name says it runs in Ollama's cloud.
@@ -232,27 +274,11 @@ func Label(name string) string {
 	return name
 }
 
-// Needs says what a model needs from the account before it runs: "signin",
-// "plan", or nothing.
-func (m Model) Needs(signedIn bool, plan string) string {
-	switch {
-	case !m.Cloud:
-		return ""
-	case !signedIn:
-		return "signin"
-	case !PlanSatisfies(plan, m.Plan):
-		return "plan"
+// Said is a model's label in a sentence, where the build of gemma4:e2b that
+// Macs with 8 GB have goes by the same name.
+func Said(name string) string {
+	if name == smallMacModel {
+		return "gemma4:e2b"
 	}
-	return ""
-}
-
-// PlanSatisfies reports whether a plan includes what required asks for.
-// Usage credits can also pay for a model, which the server decides.
-func PlanSatisfies(plan, required string) bool {
-	required = strings.ToLower(strings.TrimSpace(required))
-	if required == "" || required == "free" {
-		return true
-	}
-	plan = strings.ToLower(strings.TrimSpace(plan))
-	return plan != "" && plan != "free"
+	return Label(name)
 }

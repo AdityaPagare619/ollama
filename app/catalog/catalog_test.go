@@ -26,8 +26,8 @@ func TestBuild(t *testing.T) {
 		{Name: "gpt-oss:120b-cloud", RemoteHost: "https://ollama.com:443"},
 	}
 	recommended := []api.ModelRecommendation{
-		{Model: "glm-5.3-flash:cloud", RequiredPlan: "pro"},
-		{Model: "gemma4:12b", Description: "Agents", VRAMBytes: 11e9},
+		{Model: "glm-5.3-flash:cloud"},
+		{Model: "gemma4:12b", VRAMBytes: 11e9},
 		{Model: "qwen3.5:4b", VRAMBytes: 6e9},
 		{Model: "qwen3.8:27b", VRAMBytes: 28e9},
 		{Model: "gpt-oss:120b", VRAMBytes: 70e9},
@@ -40,14 +40,11 @@ func TestBuild(t *testing.T) {
 	if got := names(c.Recommended); strings.Join(got, " ") != "gemma4:12b qwen3.5:4b glm-5.3-flash:cloud gpt-oss:120b-cloud" {
 		t.Fatalf("recommended = %v", got)
 	}
-	if !c.Larger {
-		t.Error("larger isn't set though qwen3.8:27b doesn't fit")
-	}
 	// The rest of what's here, without embedding models.
 	if got := names(c.Others); len(got) != 1 || got[0] != "old" {
 		t.Fatalf("others = %v", got)
 	}
-	if m, _ := c.Find("gemma4:12b"); !m.Installed || !m.Recommended || m.Description != "Agents" || m.Size != 9e9 {
+	if m, _ := c.Find("gemma4:12b"); !m.Installed || !m.Recommended || m.Size != 9e9 {
 		t.Errorf("gemma4:12b = %+v", m)
 	}
 	if m, _ := c.Find("gpt-oss:120b-cloud"); m.Label != "gpt-oss:120b" || !m.Cloud || !m.Recommended {
@@ -66,20 +63,55 @@ func TestBuild(t *testing.T) {
 	if got := names(Build(nil, recommended, Room{Bytes: 3e9}).Recommended); got[0] != "glm-5.3-flash:cloud" {
 		t.Errorf("recommended on 4 GB = %v", got)
 	}
+}
 
-	// Without a GPU the smallest leads.
-	if got := names(Build(nil, recommended, Room{Bytes: 48e9, CPU: true}).Recommended); got[0] != "qwen3.5:4b" {
-		t.Errorf("recommended without a GPU = %v", got)
-	}
-
-	glm, _ := c.Find("glm-5.3-flash:cloud")
+// The app starts on the best of a few models that fits, or on one that's here.
+func TestSuggested(t *testing.T) {
 	for _, tt := range []struct {
-		signedIn bool
-		plan     string
-		want     string
-	}{{false, "", "signin"}, {true, "free", "plan"}, {true, "pro", ""}, {true, "max", ""}} {
-		if got := glm.Needs(tt.signedIn, tt.plan); got != tt.want {
-			t.Errorf("needs(%v, %q) = %q, want %q", tt.signedIn, tt.plan, got, tt.want)
+		name string
+		room Room
+		here string
+		want string
+	}{
+		{name: "96 GB Mac", room: Room{Bytes: 77e9}, want: "inkling-2-mini"},
+		{name: "32 GB Mac", room: Room{Bytes: 22.9e9}, want: "inkling-2-mini"},
+		{name: "24 GB Mac", room: Room{Bytes: 19.3e9}, want: "gemma4:e4b"},
+		{name: "16 GB Mac", room: Room{Bytes: 11.4e9}, want: "gemma4:e4b"},
+		{name: "24 GB GPU", room: Room{Bytes: 25.7e9}, want: "inkling-2-mini"},
+		{name: "8 GB GPU", room: Room{Bytes: 8.5e9}, want: "gemma4:e4b"},
+		{name: "6 GB GPU", room: Room{Bytes: 6.4e9}, want: "gemma4:e2b"},
+		{name: "2 GB GPU", room: Room{Bytes: 2.1e9}, want: "kimi-k3.1-pro:cloud"},
+		{name: "no GPU", room: Room{Bytes: 48e9, CPU: true}, want: "gemma4:e4b"},
+		{name: "unknown", want: "gemma4:e4b"},
+		{name: "one here", room: Room{Bytes: 77e9}, here: "gemma4:12b", want: "gemma4:12b"},
+	} {
+		var here []api.ListModelResponse
+		if tt.here != "" {
+			here = append(here, api.ListModelResponse{Name: tt.here, Size: 8e9})
+		}
+		if m, _ := Build(here, recommended, tt.room).Suggested(); m.Name != tt.want {
+			t.Errorf("%s: suggested %s, want %s", tt.name, m.Name, tt.want)
+		}
+	}
+}
+
+// Each recommended model says how big its download is, until it's here.
+func TestDownloads(t *testing.T) {
+	c := Build([]api.ListModelResponse{{Name: "gemma4:12b", Size: 8e9}}, recommended, Room{Bytes: 96e9})
+	for _, m := range c.All() {
+		if (m.Download > 0) != (!m.Cloud && !m.Installed) {
+			t.Errorf("%s: download = %d", m.Name, m.Download)
+		}
+	}
+}
+
+// A Mac with 8 GB has its own build of gemma4:e2b, by the same name, before and
+// after it's downloaded.
+func TestSmallMacModel(t *testing.T) {
+	for _, here := range [][]api.ListModelResponse{nil, {{Name: smallMacModel, Size: 4.6e9}}} {
+		c := Build(here, []api.ModelRecommendation{{Model: smallMacModel, VRAMBytes: 4e9}}, Room{Bytes: 5.7e9})
+		if all := c.All(); len(all) != 1 || all[0].Name != smallMacModel || all[0].Label != "gemma4:e2b" || all[0].Installed != (here != nil) {
+			t.Errorf("with %d here, listed %+v", len(here), all)
 		}
 	}
 }

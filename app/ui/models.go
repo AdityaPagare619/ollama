@@ -38,11 +38,7 @@ func (s *Server) catalog(ctx context.Context) (catalog.Catalog, error) {
 	if err != nil {
 		return catalog.Catalog{}, err
 	}
-	var recommended []api.ModelRecommendation
-	if r, err := s.Client.ModelRecommendationsExperimental(ctx); err == nil {
-		recommended = r.Recommendations
-	}
-	return catalog.Build(list.Models, recommended, s.room(ctx)), nil
+	return catalog.New(list.Models, s.room(ctx)), nil
 }
 
 // room is what this computer has to run models with, from what Ollama logs as
@@ -202,6 +198,9 @@ func (s *Server) lookUp(ctx context.Context, text string) ([]catalog.Model, erro
 
 // downloadSize is how big a model's download is, or 0 if it isn't known.
 func downloadSize(name string) int64 {
+	if size := catalog.Download(catalog.Short(name)); size > 0 {
+		return size
+	}
 	n := modelname.ParseName(name)
 	if !n.IsValid() || catalog.IsCloud(name) {
 		return 0

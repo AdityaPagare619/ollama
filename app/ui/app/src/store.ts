@@ -375,6 +375,10 @@ export function keep<K extends keyof Kept>(key: K, value: Kept[K]) {
   keptChanged();
 }
 
+// labelOf is what the model list calls a model, if it's there.
+export const labelOf = (name: string) =>
+  kept.models?.models.find((m) => m.name === name)?.label;
+
 // refresh looks again at one of them. Those who ask while it's looking
 // share what it finds.
 const looking: { [K in keyof Kept]?: Promise<Kept[K]> } = {};
@@ -966,7 +970,7 @@ export const lookUp = (text: string) => call<Model[]>("model.find", { text });
 // ollama.com says. Its size in the list is the memory it needs.
 const downloads = new Map<string, number>();
 export function useDownload(m?: Model): string {
-  const name = m && missing(m) ? m.name : "";
+  const name = m && missing(m) && !m.download ? m.name : "";
   const [, found] = useState(0);
   useEffect(() => {
     if (!name || downloads.has(name)) return;
@@ -977,7 +981,7 @@ export function useDownload(m?: Model): string {
       })
       .catch(() => {});
   }, [name]);
-  return gigabytes(downloads.get(name));
+  return gigabytes(m?.download ?? downloads.get(name));
 }
 
 // gigabytes is a size as people say it: "523 MB", "6.6 GB" or "18 GB".
