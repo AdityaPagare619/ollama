@@ -61,7 +61,14 @@ func (cs *chats) request(ctx context.Context, id, block string, p Prefs) (*api.C
 	if n := slices.IndexFunc(v.blocks[at:], func(b Block) bool { return b.Kind == "end" }); n >= 0 {
 		c.Model = cmp.Or(v.blocks[at+n].Model, c.Model)
 	}
-	kept := toChat(c, v.blocks[:at])
+	blocks := slices.Clone(v.blocks[:at])
+	for i, b := range slices.Backward(blocks) {
+		if b.Kind == "user" {
+			blocks[i].missed = false
+			break
+		}
+	}
+	kept := toChat(c, blocks)
 	cs.mu.Unlock()
 
 	s, opts, _, err := cs.setUp(ctx, c, keeper{cs, v, &turn{p: p}})

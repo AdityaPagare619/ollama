@@ -64,6 +64,10 @@ type conversation struct {
 type turn struct {
 	cancel context.CancelFunc
 	done   chan struct{}
+	// message is its message's block, unless it goes on with one from before,
+	// and news what went with it.
+	message string
+	news    []string
 	// p are the prefs it runs with.
 	p Prefs
 	// waiting are the tool calls waiting for the person, by their blocks.
@@ -262,6 +266,7 @@ func (cs *chats) start(v *view, m message, p Prefs) {
 	history := slices.Clone(v.messages)
 	cs.ask(v, m, p, history, v.whited)
 	cs.begin(v, m.forModel(p.Agent), m.skill, p, history)
+	v.turn.message = v.said[len(v.said)-1].block
 }
 
 // newTurn gives a chat a turn to run. The lock is held.
@@ -281,7 +286,7 @@ func (cs *chats) begin(v *view, user api.Message, skill string, p Prefs, history
 	clear(v.calls)
 	if len(v.news) > 0 {
 		user.Content = strings.TrimSpace(user.Content + "\n\n[" + strings.Join(v.news, " ") + "]")
-		v.news = nil
+		t.news, v.news = v.news, nil
 	}
 	cs.changed(v)
 	go cs.run(run, v, t, v.info, user, slices.Clone(history))
@@ -783,6 +788,9 @@ func (cs *chats) run(ctx context.Context, v *view, t *turn, c chat, user api.Mes
 		if v.stats != nil && !t.stopped {
 			v.stats.Reason = result.Latest.DoneReason
 		}
+	} else if b := v.block(t.message); b != nil {
+		// The model never got it, or the news with it.
+		b.missed, v.news = true, append(t.news, v.news...)
 	}
 	t.cancel()
 	if cs.views[c.ID] != v {

@@ -3,8 +3,10 @@
 package ui
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -297,6 +299,102 @@ func TestDownload(t *testing.T) {
 	b := waitFor(t, s, c.ID, func(b Block) bool { return b.Kind == "error" })
 	if b.Problem == nil || b.Text != "Couldn't download big. There's no model by that name." {
 		t.Errorf("it says %q, %+v", b.Text, b.Problem)
+	}
+}
+
+// TestStoppedEarly checks what's stopped before a model had it, as it downloads
+// or loads, is heard by no other later, to answer or to name the chat, also after
+// the app starts again. What a model had begun on is.
+func TestStoppedEarly(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string
+	stuck := make(chan bool, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req api.ChatRequest
+		body, _ := io.ReadAll(r.Body)
+		json.Unmarshal(body, &req)
+		switch {
+		case r.URL.Path == "/api/pull":
+			stuck <- true
+			<-r.Context().Done()
+		case req.Model == "big":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"model 'big' not found"}`)
+		case r.URL.Path == "/api/show":
+			fmt.Fprint(w, `{"capabilities":["completion"]}`)
+		case r.URL.Path == "/api/chat" && len(req.Messages) == 0:
+			if req.Model == "slow" {
+				stuck <- true
+				<-r.Context().Done()
+			}
+			fmt.Fprintln(w, `{"done":true}`)
+		case r.URL.Path == "/api/chat":
+			mu.Lock()
+			asked = append(asked, string(body))
+			mu.Unlock()
+			fmt.Fprintln(w, `{"message":{"role":"assistant","content":"Hello."},"done":false}`)
+			w.(http.Flusher).Flush()
+			if strings.HasSuffix(req.Messages[len(req.Messages)-1].Content, "keep going") {
+				<-r.Context().Done()
+				return
+			}
+			fmt.Fprintln(w, `{"done":true,"done_reason":"stop"}`)
+		}
+	}))
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	was := OllamaDotCom
+	OllamaDotCom = ts.URL
+	defer func() { OllamaDotCom = was }()
+	db := filepath.Join(t.TempDir(), "db.sqlite")
+	s := newServer(t, db)
+	defer func() { s.Close() }()
+	for _, again := range []bool{false, true} {
+		for _, model := range []string{"big", "slow", "small"} {
+			begun := model == "small"
+			asked = nil
+			id := handle[Summary](t, s, "chat.new", nil).ID
+			s.chats.mu.Lock()
+			s.chats.views[id].news = []string{"A file was put back."}
+			s.chats.mu.Unlock()
+			send := func(text, model string, files ...upload) {
+				handle[any](t, s, "chat.send", map[string]any{"id": id, "text": text, "model": model, "files": files})
+			}
+			send("my secret: keep going", model, upload{Name: "a.txt", Data: base64.StdEncoding.EncodeToString([]byte("the password"))})
+			if begun {
+				waitFor(t, s, id, func(b Block) bool { return b.Kind == "text" })
+			} else {
+				<-stuck
+			}
+			handle[any](t, s, "chat.stop", map[string]string{"id": id})
+			waitFor(t, s, id, func(b Block) bool { return b.Kind == "end" })
+			if model != "big" {
+				block := handle[Snapshot](t, s, "chat.open", map[string]string{"id": id}).Blocks[0].ID
+				if req, err := s.chats.request(t.Context(), id, block, Prefs{}); err != nil || !strings.Contains(req.Messages[len(req.Messages)-1].Content, "secret") {
+					t.Errorf("stopped with %s, its request is %+v, %v", model, req, err)
+				}
+			}
+			if again {
+				s.Close()
+				s = newServer(t, db)
+			}
+			send("hello there", "other:cloud")
+			waitDone(t, s, id)
+			for deadline := time.Now().Add(5 * time.Second); handle[Snapshot](t, s, "chat.open", map[string]string{"id": id}).Chat.Naming && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+			}
+			mu.Lock()
+			heard := strings.Join(asked, "\n")
+			for _, req := range asked {
+				if strings.Contains(req, `"model":"other:cloud"`) && strings.Contains(req, "secret") != begun {
+					t.Errorf("stopped with %s, started again %v: another model was sent %s", model, again, req)
+				}
+			}
+			if !again && strings.Count(heard, "A file was put back.") < 1 {
+				t.Errorf("stopped with %s: no model heard the news in %s", model, heard)
+			}
+			mu.Unlock()
+		}
 	}
 }
 

@@ -196,14 +196,16 @@ type toolResult struct {
 	Kept *int `json:"kept,omitempty"`
 }
 
-// sentFiles is what a message keeps of the files it came with: whether the
-// model was told where they are, and the sum of each image that has a path.
-type sentFiles struct {
-	Told bool     `json:"told,omitempty"`
-	Sums []string `json:"sums,omitempty"`
+// sending is what a message keeps of how it went to the model: whether it was
+// told where the files are, the sum of each image that has a path, and whether
+// it never got the message.
+type sending struct {
+	Told   bool     `json:"told,omitempty"`
+	Sums   []string `json:"sums,omitempty"`
+	Missed bool     `json:"missed,omitempty"`
 }
 
-func filesSent(m store.Message) (s sentFiles) {
+func sent(m store.Message) (s sending) {
 	if m.ToolResult != nil {
 		json.Unmarshal(*m.ToolResult, &s)
 	}
@@ -230,7 +232,7 @@ func toChat(c chat, blocks []Block) store.Chat {
 		case "user", store.UnsentRole:
 			// A file is kept by its path, with its text or an image's small
 			// copy, or else by its name, with the file itself.
-			s := sentFiles{Told: b.told}
+			s := sending{Told: b.told, Missed: b.missed}
 			for _, f := range b.Files {
 				data := f.data
 				if f.Path != "" {
@@ -242,7 +244,7 @@ func toChat(c chat, blocks []Block) store.Chat {
 				m.Attachments = append(m.Attachments, store.File{Filename: cmp.Or(f.Path, f.Name), Data: data})
 				s.Sums = append(s.Sums, f.sum)
 			}
-			if len(b.Files) > 0 {
+			if len(b.Files) > 0 || b.missed {
 				m.ToolResult = raw(s)
 			}
 		case "text":
@@ -308,8 +310,8 @@ func toBlocks(messages []store.Message, web pages) []Block {
 			if m.Role == "user" {
 				end()
 			}
-			s := filesSent(m)
-			b := Block{Kind: m.Role, Text: m.Content, told: s.Told}
+			s := sent(m)
+			b := Block{Kind: m.Role, Text: m.Content, told: s.Told, missed: s.Missed}
 			for i, f := range m.Attachments {
 				a := Attached{Name: filepath.Base(f.Filename), Thumb: keptThumb(f.Data)}
 				if filepath.IsAbs(f.Filename) {
@@ -499,7 +501,8 @@ func leftOff(state string) string {
 // person said, with their files as they were when they were sent, the replies, the
 // calls this app kept and what came of them. Without the calls, a model takes
 // it that saying it did something is how it's done. Where the conversation was
-// summarized, the summary stands for what came before.
+// summarized, the summary stands for what came before. A message its model never
+// got isn't part of it.
 func earlier(kept []store.Message) []api.Message {
 	var messages []api.Message
 	for _, m := range kept {
@@ -510,10 +513,13 @@ func earlier(kept []store.Message) []api.Message {
 				messages = summarized(messages, r)
 			}
 		case m.Role == "user":
+			s := sent(m)
+			if s.Missed {
+				continue
+			}
 			msg := api.Message{Role: "user"}
 			var files string
 			var paths []string
-			s := filesSent(m)
 			for i, f := range m.Attachments {
 				name, data, hasPath := filepath.Base(f.Filename), f.Data, filepath.IsAbs(f.Filename)
 				if hasPath && s.Told {

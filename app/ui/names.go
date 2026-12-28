@@ -91,7 +91,7 @@ func recent(blocks []Block, n int) string {
 		b := blocks[i]
 		who := map[string]string{"user": "User", "text": "Assistant"}[b.Kind]
 		text := strings.Join(strings.Fields(b.Text), " ")
-		if who == "" || text == "" {
+		if who == "" || text == "" || b.missed {
 			continue
 		}
 		if len(text) > 300 {

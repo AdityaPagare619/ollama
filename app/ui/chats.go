@@ -62,8 +62,9 @@ type Block struct {
 	Changes *Changes `json:"changes,omitempty"`
 	// Away says a command went on in the background.
 	Away bool `json:"away,omitempty"`
-	// told says the model was told where a user block's files are.
-	told bool
+	// told says the model was told where a user block's files are, and missed
+	// that it never got the message: its reply was stopped, or failed, first.
+	told, missed bool
 	// kept is how many of the person's latest messages the model still sees
 	// in full after a notice that the ones before were summarized.
 	kept *int
@@ -497,7 +498,7 @@ func (cs *chats) nameless(id string) (Snapshot, bool) {
 	}
 	said := 0
 	for _, b := range v.blocks {
-		if b.Kind == "user" {
+		if b.Kind == "user" && !b.missed {
 			said++
 		}
 	}
