@@ -55,12 +55,9 @@ func madeFrom(folder string) (top, from string) {
 // newWorktree makes a worktree of the repository a folder is in, named for
 // what it's for, and returns the same folder in it.
 func newWorktree(ctx context.Context, folder, title string) (string, error) {
-	repo := repoOf(folder)
-	if repo == "" || gitPath() == "" {
-		return "", errors.New("this folder isn't in a Git repository")
-	}
-	if _, err := git(ctx, repo, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
-		return "", errors.New("this repository has no commits yet")
+	repo, err := branchable(ctx, folder)
+	if err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(worktrees(), 0o755); err != nil {
 		return "", err
@@ -107,6 +104,18 @@ func newWorktree(ctx context.Context, folder, title string) (string, error) {
 		return filepath.Join(top, rel), nil
 	}
 	return top, nil
+}
+
+// branchable is the repository a folder is in, if it can have a worktree.
+func branchable(ctx context.Context, folder string) (string, error) {
+	repo := repoOf(folder)
+	if repo == "" || gitPath() == "" {
+		return "", errors.New("this folder isn't in a Git repository")
+	}
+	if _, err := git(ctx, repo, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+		return "", errors.New("this repository has no commits yet")
+	}
+	return repo, nil
 }
 
 // create writes a file that isn't there yet.
@@ -163,7 +172,13 @@ func sweep(ctx context.Context, folders func() ([]string, error)) {
 }
 
 // setWorktree has a new chat work in a worktree of its own, or not.
-func (cs *chats) setWorktree(id string, on bool) error {
+func (cs *chats) setWorktree(ctx context.Context, id string, on bool) error {
+	if on {
+		c, _ := cs.summary(id)
+		if _, err := branchable(ctx, c.Folder); err != nil {
+			return err
+		}
+	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	v := cs.views[id]
@@ -172,9 +187,6 @@ func (cs *chats) setWorktree(id string, on bool) error {
 	}
 	if len(v.blocks) > 0 {
 		return errors.New("the chat has already begun")
-	}
-	if on && !inRepo(v.info.Folder) {
-		return errors.New("this folder isn't in a Git repository")
 	}
 	v.worktree = on
 	cs.changed(v)

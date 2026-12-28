@@ -280,7 +280,7 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 	case "chat.folder":
 		return nil, s.setFolder(a.ID, a.Folder)
 	case "chat.worktree":
-		return nil, s.chats.setWorktree(a.ID, a.Worktree)
+		return nil, s.chats.setWorktree(ctx, a.ID, a.Worktree)
 	case "folder.reveal":
 		return nil, s.reveal(a.ID, a.Path)
 	case "chat.rename":

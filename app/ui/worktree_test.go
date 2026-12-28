@@ -28,6 +28,14 @@ func TestWorktree(t *testing.T) {
 	if _, err := s.Handle(t.Context(), "chat.worktree", []byte(`{"id":"`+c.ID+`","worktree":true}`)); err == nil {
 		t.Error("a folder that isn't in a repository got a worktree")
 	}
+	empty := t.TempDir()
+	if _, err := git(t.Context(), empty, "init", "--quiet"); err != nil {
+		t.Fatal(err)
+	}
+	handle[any](t, s, "chat.folder", map[string]string{"id": c.ID, "folder": empty})
+	if _, err := s.Handle(t.Context(), "chat.worktree", []byte(`{"id":"`+c.ID+`","worktree":true}`)); err == nil || err.Error() != "this repository has no commits yet" {
+		t.Errorf("in a repository with no commits: %v", err)
+	}
 	handle[any](t, s, "chat.folder", map[string]string{"id": c.ID, "folder": sub})
 	handle[any](t, s, "chat.worktree", map[string]any{"id": c.ID, "worktree": true})
 	if made, _ := filepath.Glob(worktrees() + "/*"); len(made) > 0 {
