@@ -1,6 +1,6 @@
 //go:build windows
 
-package wintray
+package main
 
 import (
 	"bytes"
@@ -64,20 +64,20 @@ func TestIconImage(t *testing.T) {
 
 func TestIcon(t *testing.T) {
 	for _, size := range []int{16, 24, 32} {
-		icon := Icon(size)
+		icon := appIcon(size)
 		if icon == 0 {
-			t.Fatalf("Icon(%d) = 0", size)
+			t.Fatalf("appIcon(%d) = 0", size)
 		}
-		pDestroyIcon.Call(uintptr(icon))
+		procDestroyIcon.Call(uintptr(icon))
 	}
 }
 
 func TestEvents(t *testing.T) {
 	app := &fakeApp{}
-	tray := &Tray{app: app}
+	tray := &trayIcon{app: app}
 
-	tray.wndProc(0, trayMessage, 0, NIN_SELECT|iconID<<16)
-	tray.wndProc(0, trayMessage, 0, NIN_KEYSELECT|iconID<<16)
+	tray.wndProc(0, trayMessage, 0, ninSelect|iconID<<16)
+	tray.wndProc(0, trayMessage, 0, ninKeySelect|iconID<<16)
 	if r := tray.wndProc(0, focusMessage, 0, 0); r != 1 {
 		t.Errorf("focus message returned %d, want 1", r)
 	}
@@ -87,19 +87,19 @@ func TestEvents(t *testing.T) {
 
 	url := []byte("ollama://connect")
 	cds := copyData{kind: urlSchemeData, size: uint32(len(url)), data: &url[0]}
-	if r := tray.wndProc(0, WM_COPYDATA, 0, uintptr(unsafe.Pointer(&cds))); r != 1 {
-		t.Errorf("WM_COPYDATA returned %d, want 1", r)
+	if r := tray.wndProc(0, wmCopyData, 0, uintptr(unsafe.Pointer(&cds))); r != 1 {
+		t.Errorf("wmCopyData returned %d, want 1", r)
 	}
 	cds.kind = 2
-	tray.wndProc(0, WM_COPYDATA, 0, uintptr(unsafe.Pointer(&cds)))
+	tray.wndProc(0, wmCopyData, 0, uintptr(unsafe.Pointer(&cds)))
 	if want := []string{"ollama://connect"}; !slices.Equal(app.urls, want) {
 		t.Errorf("urls = %q, want %q", app.urls, want)
 	}
 
 	// Clicking the notification installs the update only once there is one.
-	tray.wndProc(0, trayMessage, 0, NIN_BALLOONUSERCLICK)
+	tray.wndProc(0, trayMessage, 0, ninBalloonUserClick)
 	tray.update.Store(new(string))
-	tray.wndProc(0, trayMessage, 0, NIN_BALLOONUSERCLICK)
+	tray.wndProc(0, trayMessage, 0, ninBalloonUserClick)
 	if app.updates != 1 {
 		t.Errorf("updates = %d, want 1", app.updates)
 	}
@@ -108,7 +108,7 @@ func TestEvents(t *testing.T) {
 	clicked := 0
 	tray.notice.Store(&notice{title: "A chat", body: "Finished", click: func() { clicked++ }})
 	tray.wndProc(0, noticeMessage, 0, 0)
-	tray.wndProc(0, trayMessage, 0, NIN_BALLOONUSERCLICK)
+	tray.wndProc(0, trayMessage, 0, ninBalloonUserClick)
 	if clicked != 1 || app.updates != 1 {
 		t.Errorf("clicked = %d, updates = %d, want 1 and 1", clicked, app.updates)
 	}

@@ -19,7 +19,6 @@ import (
 
 	"github.com/ollama/ollama/app/updater"
 	"github.com/ollama/ollama/app/version"
-	"github.com/ollama/ollama/app/wintray"
 	"golang.org/x/sys/windows"
 )
 
@@ -64,7 +63,7 @@ func maybeMoveAndRestart() appMove {
 
 // handleExistingInstance checks for existing instances and optionally focuses them
 func handleExistingInstance(startHidden bool) bool {
-	if wintray.CheckAndFocusExistingInstance(!startHidden) {
+	if focusExistingInstance(!startHidden) {
 		slog.Info("existing instance found, exiting")
 		os.Exit(0)
 	}
@@ -75,7 +74,7 @@ func installSymlink() {}
 
 // appCallbacks is what the tray asks of the app.
 type appCallbacks struct {
-	tray     atomic.Pointer[wintray.Tray] // set once the tray is up
+	tray     atomic.Pointer[trayIcon] // set once the tray is up
 	shutdown func()
 }
 
@@ -142,7 +141,7 @@ func UpdateAvailable(ver string) error {
 
 func osRun(shutdown func(), hasCompletedFirstRun, startHidden bool, urlSchemeRequest string) {
 	app.shutdown = shutdown
-	tray, err := wintray.New(app)
+	tray, err := newTrayIcon(app)
 	if err != nil {
 		log.Fatalf("Failed to start: %s", err)
 	}
@@ -265,8 +264,8 @@ func checkAndHandleExistingInstance(urlSchemeRequest string) {
 		return
 	}
 
-	// Try to send URL to existing instance using wintray messaging
-	if wintray.CheckAndSendToExistingInstance(urlSchemeRequest) {
+	// Try to send URL to existing instance
+	if sendToExistingInstance(urlSchemeRequest) {
 		os.Exit(0)
 	}
 }
