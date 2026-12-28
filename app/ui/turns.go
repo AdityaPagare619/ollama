@@ -68,8 +68,10 @@ type turn struct {
 	// and news what went with it.
 	message string
 	news    []string
-	// p are the prefs it runs with.
-	p Prefs
+	// p are the prefs it runs with. What's turned off before it's ready, with its
+	// tools, goes.
+	p     Prefs
+	ready bool
 	// waiting are the tool calls waiting for the person, by their blocks.
 	waiting map[string]waiting
 	// answer is what the model wrote since its last tool call.
@@ -628,11 +630,16 @@ func (cs *chats) move(v *view, folder string) {
 func (cs *chats) setPrefs(p Prefs) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
+	change := func(q *Prefs) {
+		q.Mode, q.Agent, q.WebSearch = p.Mode, q.Agent && p.Agent, q.WebSearch && p.WebSearch
+	}
 	for _, v := range cs.views {
 		v.approvals.SetMode(mode(p.Mode))
 		for i := range v.queue {
-			q := &v.queue[i].p
-			q.Mode, q.Agent, q.WebSearch = p.Mode, q.Agent && p.Agent, q.WebSearch && p.WebSearch
+			change(&v.queue[i].p)
+		}
+		if t := v.turn; t != nil && !t.ready {
+			change(&t.p)
 		}
 	}
 }
@@ -1052,9 +1059,10 @@ func (cs *chats) setUp(ctx context.Context, c chat, k keeper) (*agent.Session, a
 	if slices.Contains(offered(show).Levels, c.Effort) {
 		opts.Think = think(c.Effort)
 	}
-	p := k.t.p
 	usesTools := agent.SupportsTasks(show.Capabilities)
 	cs.mu.Lock()
+	k.t.ready = true
+	p := k.t.p
 	web := p.WebSearch && online && !k.v.noWeb
 	cs.mu.Unlock()
 	if !usesTools || (!p.Agent && !web) {

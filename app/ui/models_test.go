@@ -398,6 +398,65 @@ func TestStoppedEarly(t *testing.T) {
 	}
 }
 
+// TestTurnedOff checks what's turned off while a message waits for its model to
+// download doesn't come with its reply.
+func TestTurnedOff(t *testing.T) {
+	var here atomic.Bool
+	tools := make(chan int, 1)
+	pulling, finish := make(chan bool), make(chan bool)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req api.ChatRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		switch {
+		case r.URL.Path == "/":
+		case r.URL.Path == "/api/pull":
+			pulling <- true
+			select {
+			case <-finish:
+				here.Store(true)
+				fmt.Fprintln(w, `{"status":"success"}`)
+			case <-r.Context().Done():
+			}
+		case !here.Load():
+			http.NotFound(w, r)
+		case r.URL.Path == "/api/show":
+			fmt.Fprint(w, `{"capabilities":["completion","tools"],"model_info":{"general.architecture":"fake","fake.context_length":32768}}`)
+		case r.URL.Path == "/api/chat" && len(req.Messages) == 0:
+			fmt.Fprintln(w, `{"done":true}`)
+		case r.URL.Path == "/api/chat":
+			if req.Messages[0].Content != namePrompt {
+				tools <- len(req.Tools)
+			}
+			fmt.Fprintln(w, `{"message":{"role":"assistant","content":"Hello."},"done":true,"done_reason":"stop"}`)
+		}
+	}))
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	was := OllamaDotCom
+	OllamaDotCom = ts.URL
+	defer func() { OllamaDotCom = was }()
+	for _, off := range []bool{false, true} {
+		here.Store(false)
+		s := newServer(t, filepath.Join(t.TempDir(), "db.sqlite"))
+		defer s.Close()
+		p := handle[State](t, s, "app.state", nil).Prefs
+		p.WebSearch = true
+		handle[any](t, s, "prefs.set", map[string]any{"prefs": p})
+		c := handle[Summary](t, s, "chat.new", nil)
+		handle[any](t, s, "chat.send", map[string]string{"id": c.ID, "text": "hi"})
+		<-pulling
+		if off {
+			p.Agent, p.WebSearch = false, false
+			handle[any](t, s, "prefs.set", map[string]any{"prefs": p})
+		}
+		finish <- true
+		if n := <-tools; (n == 0) != off {
+			t.Errorf("turned off %v, the model has %d tools", off, n)
+		}
+		waitDone(t, s, c.ID)
+	}
+}
+
 // TestProblems checks what can't be answered says so at once, with nothing sent
 // for someone who isn't signed in.
 func TestProblems(t *testing.T) {
