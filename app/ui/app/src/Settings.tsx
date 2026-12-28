@@ -9,6 +9,7 @@ import {
   signOut,
   signedOut,
   toast,
+  up,
   useKept,
   useStore,
   autoWorks,
@@ -45,6 +46,7 @@ export function Settings() {
         "ollama",
         await call<Ollama>("ollama.set", { ollama: { ...o, ...next } }),
       );
+      if (next.cloud !== undefined) up();
       flash();
     } catch (err) {
       toast(err);

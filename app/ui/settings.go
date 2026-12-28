@@ -5,6 +5,7 @@ package ui
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -75,14 +76,20 @@ func (s *Server) prefs(ctx context.Context) Prefs {
 			}
 		}
 	}
-	// With cloud off, a cloud model can't run, so chats use one here until
-	// it's back on.
-	if catalog.IsCloud(p.Model) {
-		if disabled, _, err := s.Store.CloudStatus(); err == nil && disabled {
-			p.Model = cmp.Or(s.here(ctx), p.Model)
-		}
+	// With cloud off, chats use a model here until it's back on.
+	if s.cloudOff(p.Model) {
+		p.Model = cmp.Or(s.here(ctx), p.Model)
 	}
 	return p
+}
+
+// cloudOff says a model can't run, as it's in the cloud, which is off.
+func (s *Server) cloudOff(model string) bool {
+	if !catalog.IsCloud(model) {
+		return false
+	}
+	off, _, err := s.Store.CloudStatus()
+	return err == nil && off
 }
 
 // here is a model on this computer to use instead of one in the cloud: a
@@ -133,9 +140,16 @@ func isFolder(path string) bool {
 	return path != "" && err == nil && info.IsDir()
 }
 
-// setPrefs saves the prefs and has the chats use them.
-func (s *Server) setPrefs(p Prefs) error {
-	if p.Model == "" {
+// setPrefs saves the prefs, or those of them the page changes, and has the chats
+// use them. One it doesn't is as it was saved, such as the model, which may not be
+// the one in use.
+func (s *Server) setPrefs(change json.RawMessage) error {
+	old := s.saved()
+	p := old
+	if err := decode(change, &p); err != nil {
+		return err
+	}
+	if p.Model == "" && old.Model != "" {
 		return errors.New("choose a model")
 	}
 	if p.Mode != "ask" && p.Mode != "auto" {
@@ -144,7 +158,6 @@ func (s *Server) setPrefs(p Prefs) error {
 	if p.Appearance != "" && p.Appearance != "light" && p.Appearance != "dark" {
 		return errors.New("choose light or dark")
 	}
-	old := s.saved()
 	settings, err := s.Store.Settings()
 	if err != nil {
 		return err

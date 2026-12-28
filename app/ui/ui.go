@@ -165,8 +165,7 @@ func (s *Server) carryOn(ctx context.Context, id string) error {
 		return err
 	}
 	p := s.prefs(ctx)
-	off, _, _ := s.Store.CloudStatus()
-	if m := snap.Chat.Model; m != "" && m != p.Model && !(off && catalog.IsCloud(m)) {
+	if m := snap.Chat.Model; m != "" && m != p.Model && !s.cloudOff(m) {
 		p.Model, p.Effort = m, ""
 	}
 	return s.chats.carryOn(id, p)
@@ -197,12 +196,13 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 		// Incognito starts a chat that isn't kept.
 		Incognito bool `json:"incognito"`
 		// Worktree has a new chat work in a worktree of its own.
-		Worktree bool    `json:"worktree"`
-		Always   bool    `json:"always"`
-		Model    string  `json:"model"`
-		Effort   string  `json:"effort"`
-		Prefs    *Prefs  `json:"prefs"`
-		Ollama   *Ollama `json:"ollama"`
+		Worktree bool   `json:"worktree"`
+		Always   bool   `json:"always"`
+		Model    string `json:"model"`
+		Effort   string `json:"effort"`
+		// Prefs are those to change.
+		Prefs  json.RawMessage `json:"prefs"`
+		Ollama *Ollama         `json:"ollama"`
 		// API is whose API to write a request for.
 		API string `json:"api"`
 		// N is which of a message's files.
@@ -314,10 +314,7 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 	case "chat.restore":
 		return nil, s.restore(ctx, a.ID)
 	case "prefs.set":
-		if a.Prefs == nil {
-			return nil, errors.New("no prefs")
-		}
-		if err := s.setPrefs(*a.Prefs); err != nil {
+		if err := s.setPrefs(a.Prefs); err != nil {
 			return nil, err
 		}
 		return s.state(ctx), nil
@@ -582,6 +579,11 @@ func (s *Server) warm() {
 // for, and otherwise with the prefs as they are now. A chat from history
 // carries on with what was said in it.
 func (s *Server) send(ctx context.Context, id, text string, files []upload, model, effort string) error {
+	if s.cloudOff(cmp.Or(model, s.saved().Model)) {
+		// It may be starting again for that, before it can say what's here.
+		awaitOllama(ctx, s.Client)
+		model = ""
+	}
 	p := s.prefs(ctx)
 	if model != "" {
 		p.Model, p.Effort = model, effort

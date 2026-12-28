@@ -532,6 +532,51 @@ func TestFirstModelWithoutCloud(t *testing.T) {
 	}
 }
 
+// TestCloudOff checks that with the cloud off, messages go to a model here, even
+// ones for the model in the cloud that was chosen, which is still the one chosen
+// once it's back on, whatever else has changed.
+func TestCloudOff(t *testing.T) {
+	asked := make(chan string, 1)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req api.ChatRequest
+		json.NewDecoder(r.Body).Decode(&req)
+		switch {
+		case r.URL.Path == "/api/tags":
+			fmt.Fprint(w, `{"models":[{"name":"tiny:latest","size":2000000000}]}`)
+		case r.URL.Path == "/api/show":
+			fmt.Fprint(w, `{"capabilities":["completion"]}`)
+		case r.URL.Path == "/api/chat":
+			if len(req.Messages) > 0 && req.Messages[0].Content != namePrompt {
+				asked <- req.Model
+			}
+			fmt.Fprintln(w, `{"message":{"role":"assistant","content":"Hello."},"done":true,"done_reason":"stop"}`)
+		}
+	}))
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	s := newServer(t, filepath.Join(t.TempDir(), "db.sqlite"))
+	defer s.Close()
+	set := func(prefs map[string]any) string {
+		return handle[State](t, s, "prefs.set", map[string]any{"prefs": prefs}).Prefs.Model
+	}
+	set(map[string]any{"model": "glm-5.4:cloud"})
+	for _, on := range []bool{false, true} {
+		o := handle[Ollama](t, s, "ollama.get", nil)
+		o.Cloud = on
+		handle[any](t, s, "ollama.set", map[string]any{"ollama": o})
+		want := map[bool]string{false: "tiny", true: "glm-5.4:cloud"}[on]
+		if got := set(map[string]any{"developer": true}); got != want {
+			t.Errorf("with cloud %v, the model is %q, want %q", on, got, want)
+		}
+		c := handle[Summary](t, s, "chat.new", nil)
+		handle[any](t, s, "chat.send", map[string]string{"id": c.ID, "text": "hi", "model": "glm-5.4:cloud"})
+		if got := <-asked; got != want {
+			t.Errorf("with cloud %v, %q was asked, want %q", on, got, want)
+		}
+		waitDone(t, s, c.ID)
+	}
+}
+
 func TestRoom(t *testing.T) {
 	for _, tt := range []struct {
 		logged []server.InferenceCompute

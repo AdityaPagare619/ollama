@@ -935,14 +935,19 @@ func (cs *chats) nameEarly(v *view, t *turn) {
 	}
 }
 
+// awaitOllama waits a little for Ollama, which may still be starting, with the
+// app or for a changed setting.
+func awaitOllama(ctx context.Context, client *api.Client) {
+	for deadline := time.Now().Add(5 * time.Second); client.Heartbeat(ctx) != nil && ctx.Err() == nil && time.Now().Before(deadline); {
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // agent runs the agent on a turn's message.
 func (cs *chats) agent(ctx context.Context, v *view, t *turn, c chat, user api.Message, history []api.Message) (*agent.RunResult, error) {
 	early := time.AfterFunc(nameAfter, func() { cs.nameEarly(v, t) })
 	defer early.Stop()
-	// Ollama may still be starting, with the app or for a changed setting.
-	for deadline := time.Now().Add(5 * time.Second); cs.client.Heartbeat(ctx) != nil && ctx.Err() == nil && time.Now().Before(deadline); {
-		time.Sleep(200 * time.Millisecond)
-	}
+	awaitOllama(ctx, cs.client)
 	// A model that takes a while to load says so.
 	loading := time.AfterFunc(time.Second, func() {
 		cs.mu.Lock()

@@ -394,6 +394,8 @@ async function load<K extends keyof Kept>(key: K): Promise<Kept[K]> {
   try {
     const value = (await loaders[key]()) as Kept[K];
     keep(key, value);
+    // The one in use may not be the same now, as when the cloud's turned off.
+    if (key === "models") refreshState().catch(() => {});
     return value;
   } catch (err) {
     failed[key] = err instanceof Error ? err.message : String(err);
@@ -423,20 +425,29 @@ async function prefetch() {
   const keys: (keyof Kept)[] = ["ollama", "apps"];
   for (const key of keys) refresh(key).catch(() => {});
   refreshAccount();
-  // Ollama may still be starting, with the app. Until it's up there's no
-  // telling who's signed in, or which model suits this computer.
+  // Until it's up there's no telling who's signed in.
+  if (await up()) refreshAccount();
+}
+
+// up waits for Ollama, which may still be starting, with the app or for a changed
+// setting, and says whether it had to.
+export async function up(): Promise<boolean> {
   let late = false;
   while (!(await refresh("models").catch(() => null))) {
     late = true;
     await new Promise((r) => setTimeout(r, 500));
   }
-  if (!late) return;
-  refreshState().catch(() => {});
-  refreshAccount();
+  return late;
 }
 
+// changes counts the prefs being changed and changed, so an answer from before
+// one doesn't undo it on screen.
+let changes = 0;
+
 export async function refreshState() {
-  set({ app: await call<AppState>("app.state") });
+  const n = changes;
+  const app = await call<AppState>("app.state");
+  if (n === changes) set({ app });
 }
 
 // lastAccount is who was signed in when the app last asked, to show until it
@@ -879,15 +890,15 @@ export async function undo() {
 // setPrefs changes what new messages run with, and says whether it did.
 export async function setPrefs(prefs: Partial<Prefs>): Promise<boolean> {
   if (!state.app) return false;
+  changes++;
   try {
-    const app = await call<AppState>("prefs.set", {
-      prefs: { ...state.app.prefs, ...prefs },
-    });
-    set({ app });
+    set({ app: await call<AppState>("prefs.set", { prefs }) });
     return true;
   } catch (err) {
     toast(err);
     return false;
+  } finally {
+    changes++;
   }
 }
 

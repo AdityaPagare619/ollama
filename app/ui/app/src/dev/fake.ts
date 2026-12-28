@@ -709,7 +709,8 @@ export function fake(emit: (e: Event) => void) {
         event({ type: "chat.block", id: a.id, block: b });
       }
     },
-    "prefs.set": (a) => Object.assign(state, { prefs: a.prefs }),
+    "prefs.set": (a) =>
+      Object.assign(state, { prefs: { ...state.prefs, ...a.prefs } }),
     "ollama.get": () => settings,
     "ollama.set": (a) => Object.assign(settings, a.ollama),
     "ollama.reset": () => Object.assign(settings, { contextLength: 0 }),
