@@ -116,6 +116,25 @@ func TestBackground(t *testing.T) {
 	if req := fake.last(); !strings.Contains(req, "was stopped by the user") {
 		t.Errorf("the model didn't hear the command stopped: %s", req)
 	}
+
+	// Deleting its chat stops one, which it still says if it's brought back.
+	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "run it"})
+	b = waitFor(t, s, chat.ID, func(b Block) bool { return b.State == "waiting" })
+	handle[any](t, s, "chat.approve", map[string]any{"id": chat.ID, "block": b.ID, "allow": true})
+	waitDone(t, s, chat.ID)
+	handle[any](t, s, "chat.delete", map[string]string{"id": chat.ID})
+	for deadline := time.Now().Add(10 * time.Second); s.chats.jobsIn(s.deleted) > 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	handle[any](t, s, "chat.restore", map[string]string{"id": chat.ID})
+	waitFor(t, s, chat.ID, func(o Block) bool { return o.ID == b.ID && o.State == "stopped" })
+}
+
+// jobsIn counts a chat's commands that are running.
+func (cs *chats) jobsIn(v *view) int {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return len(v.jobs)
 }
 
 // TestStopCommand checks stopping a command stops only it: the reply goes

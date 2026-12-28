@@ -147,9 +147,6 @@ func (cs *chats) finished(v *view, block string, j *job, r ran) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	delete(v.jobs, block)
-	if cs.views[v.info.ID] != v {
-		return
-	}
 	state, how := "done", "ended"
 	switch {
 	case j.stopped:
@@ -157,9 +154,9 @@ func (cs *chats) finished(v *view, block string, j *job, r ran) {
 	case r.err != nil:
 		state, how = "failed", "failed: "+r.err.Error()
 	}
-	if b := v.block(block); b != nil {
+	b := v.block(block)
+	if b != nil {
 		b.State, b.Output = state, printed(r.r.Content)
-		cs.emit(v, b)
 	}
 	note := fmt.Sprintf("The command `%s`, which ran in the background, %s.", j.command, how)
 	if out := strings.TrimSpace(plain(r.r.Content)); out != "" {
@@ -169,6 +166,13 @@ func (cs *chats) finished(v *view, block string, j *job, r ran) {
 		v.heard = append(v.heard, note)
 	} else {
 		v.news = append(v.news, note)
+	}
+	// Its chat may have been deleted, and may be brought back.
+	if cs.views[v.info.ID] != v {
+		return
+	}
+	if b != nil {
+		cs.emit(v, b)
 	}
 	cs.look(v)
 }
