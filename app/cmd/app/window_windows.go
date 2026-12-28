@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"github.com/ollama/ollama/app/dialog"
 	"github.com/ollama/ollama/app/ui"
 )
 
@@ -125,6 +126,24 @@ func keepAwake(on bool) {
 	}
 }
 
+func init() { dialog.OnWindow = ask }
+
+// ask shows a dialog that belongs to the window, one at a time, and waits
+// for it. The page goes on meanwhile.
+func ask(show func(windows.HWND)) {
+	done := make(chan struct{})
+	if onUI(true, func(w *pageWindow) {
+		defer close(done)
+		if !w.asking {
+			w.asking = true
+			defer func() { w.asking = false }()
+			show(w.hwnd)
+		}
+	}) {
+		<-done
+	}
+}
+
 // installUpdate installs the downloaded update as the tray's menu does, on
 // the tray's thread.
 func installUpdate() {
@@ -150,15 +169,16 @@ var thread struct {
 }
 
 // onUI runs f on the window's thread, after the work handed to it before.
-// If the thread isn't running, start starts it; otherwise f is dropped.
+// If the thread isn't running, start starts it; otherwise f is dropped, and
+// it returns false.
 //
 // Each call posts wmRun, and the window runs all the work waiting, so a
 // wmRun that finds none left does nothing.
-func onUI(start bool, f func(*pageWindow)) {
+func onUI(start bool, f func(*pageWindow)) bool {
 	thread.mu.Lock()
 	defer thread.mu.Unlock()
 	if thread.closed || (!thread.running && !start) {
-		return
+		return false
 	}
 	if !thread.running {
 		thread.running = true
@@ -168,6 +188,7 @@ func onUI(start bool, f func(*pageWindow)) {
 	if thread.hwnd != 0 {
 		procPostMessageW.Call(uintptr(thread.hwnd), wmRun, 0, 0)
 	}
+	return true
 }
 
 // nextWork takes the oldest work waiting, or returns nil. Work is taken one
@@ -251,6 +272,8 @@ type pageWindow struct {
 	// incognito is set while the page shows an incognito chat, whose black
 	// frame the title bar joins.
 	incognito bool
+	// asking is set while a dialog shows.
+	asking bool
 
 	savedWidth, savedHeight int
 }
