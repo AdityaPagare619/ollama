@@ -19,7 +19,3 @@ go run . serve
 
 See `docs/development.md` for prerequisites, platform notes, GPU backends, and
 the full development workflow.
-
-## The desktop app
-
-See `app/AGENTS.md`.
