@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ollama/ollama/app/types/not"
+	"github.com/ollama/ollama/envconfig"
 	"github.com/ollama/ollama/internal/onboarding"
 )
 
@@ -384,18 +385,7 @@ func (s *Store) Settings() (Settings, error) {
 		return Settings{}, fmt.Errorf("load shared onboarding state: %w", err)
 	}
 
-	// Set default models directory if not set
-	if settings.Models == "" {
-		dir := os.Getenv("OLLAMA_MODELS")
-		if dir != "" {
-			settings.Models = dir
-		} else {
-			home, err := os.UserHomeDir()
-			if err == nil {
-				settings.Models = filepath.Join(home, ".ollama", "models")
-			}
-		}
-	}
+	settings.Models = cmp.Or(settings.Models, envconfig.Models())
 
 	if settings.LastHomeView == "" {
 		settings.LastHomeView = "chat"
@@ -410,6 +400,10 @@ func (s *Store) SetSettings(settings Settings) error {
 	}
 
 	if err := s.db.setSettings(settings); err != nil {
+	// The default place for models is kept as none, so it follows OLLAMA_MODELS.
+	if settings.Models == envconfig.Models() {
+		settings.Models = ""
+	}
 		return err
 	}
 	if settings.OnboardingVersion >= CurrentOnboardingVersion {

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -222,12 +223,15 @@ func main() {
 		slog.Error("failed to reach the ollama server", "error", err)
 		return
 	}
+	var restarting sync.Mutex
 	page, err = ui.New(ctx, client, st, ui.Host{
 		PickFolder: pickFolder,
 		PickFiles:  pickFiles,
 		SaveFile:   saveFile,
 		Appearance: setAppearance,
 		RestartServer: func() {
+			restarting.Lock()
+			defer restarting.Unlock()
 			ocancel()
 			<-done
 			octx, ocancel = context.WithCancel(ctx)

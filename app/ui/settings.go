@@ -232,12 +232,9 @@ func (s *Server) setOllama(o Ollama) error {
 	if err != nil {
 		return err
 	}
-	// The default place for models is kept as no place, so it follows
-	// OLLAMA_MODELS. A new place must be a folder.
-	if o.Models == envconfig.Models() {
-		o.Models = ""
-	}
-	if o.Models != "" && o.Models != old.Models {
+	// A new place for models must be a folder. None is the default one.
+	o.Models = cmp.Or(o.Models, envconfig.Models())
+	if o.Models != old.Models && o.Models != envconfig.Models() {
 		if info, err := os.Stat(o.Models); err != nil || !info.IsDir() {
 			return errors.New(o.Models + " isn't a folder")
 		}
