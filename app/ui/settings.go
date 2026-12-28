@@ -14,7 +14,6 @@ import (
 	"github.com/ollama/ollama/agent"
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/app/catalog"
-	"github.com/ollama/ollama/app/server"
 	"github.com/ollama/ollama/app/store"
 	"github.com/ollama/ollama/envconfig"
 	"github.com/ollama/ollama/internal/modelref"
@@ -219,7 +218,7 @@ func (s *Server) ollama(ctx context.Context) (Ollama, error) {
 	o.ModelsDefault = o.Models == envconfig.Models()
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	if info, err := server.GetInferenceInfo(ctx); err == nil {
+	if info, err := logged(ctx); err == nil {
 		o.DefaultContextLength = info.DefaultContextLength
 	}
 	return o, nil

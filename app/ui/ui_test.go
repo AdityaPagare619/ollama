@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -27,6 +28,7 @@ import (
 	"github.com/ollama/ollama/agent/tools"
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/app/catalog"
+	"github.com/ollama/ollama/app/server"
 	"github.com/ollama/ollama/app/store"
 )
 
@@ -184,6 +186,12 @@ func TestSystemPrompt(t *testing.T) {
 	}
 }
 
+// TestMain keeps the tests from what this computer's own Ollama logged.
+func TestMain(m *testing.M) {
+	logged = func(context.Context) (*server.InferenceInfo, error) { return nil, errors.New("nothing is logged") }
+	os.Exit(m.Run())
+}
+
 // newServer starts a Server on the stand-in model, with the app's
 // database at path.
 func newServer(t *testing.T, path string) *Server {
@@ -210,7 +218,6 @@ func newServer(t *testing.T, path string) *Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Not what this computer has, which its own Ollama logs.
 	s.fits.Store(&catalog.Room{Bytes: 64e9})
 	return s
 }
