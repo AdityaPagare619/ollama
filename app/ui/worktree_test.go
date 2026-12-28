@@ -44,8 +44,7 @@ func TestWorktree(t *testing.T) {
 	p.Agent = true
 	handle[any](t, s, "prefs.set", map[string]any{"prefs": p})
 	handle[any](t, s, "chat.send", map[string]string{"id": c.ID, "text": "write fix.txt done, the cart total is wrong"})
-	b := waitFor(t, s, c.ID, func(b Block) bool { return b.State == "waiting" })
-	handle[any](t, s, "chat.approve", map[string]any{"id": c.ID, "block": b.ID, "allow": true})
+	// Files in it change without asking, as in any other folder.
 	chat := waitDone(t, s, c.ID).Chat
 
 	if !strings.HasPrefix(chat.Folder, worktrees()) || filepath.Base(chat.Folder) != "app" || chat.From != sub || chat.Worktree {
