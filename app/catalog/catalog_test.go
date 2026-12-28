@@ -67,16 +67,6 @@ func TestBuild(t *testing.T) {
 		t.Errorf("recommended on 4 GB = %v", got)
 	}
 
-	// The one Ollama sized for the GPU leads, listed or not, and the rest are
-	// those that fit the GPU, however much memory the computer has.
-	pick := &api.LocalModelRecommendation{Model: "qwen3.5:9b-q4_K_M", ContextLength: 65536, VRAMBytes: 9e9}
-	if got := names(Build(nil, recommended, Room{Bytes: 12e9, Pick: pick}).Recommended); strings.Join(got, " ") != "qwen3.5:9b-q4_K_M gemma4:12b qwen3.5:4b glm-5.3-flash:cloud" {
-		t.Errorf("recommended on a 12 GB GPU = %v", got)
-	}
-	// One that's here is used first, rather than download another.
-	if s, _ := Build(installed, recommended, Room{Bytes: 12e9, Pick: pick}).Suggested(); s.Name != "gemma4:12b" {
-		t.Errorf("suggested with gemma4:12b here = %s", s.Name)
-	}
 	// Without a GPU the smallest leads.
 	if got := names(Build(nil, recommended, Room{Bytes: 48e9, CPU: true}).Recommended); got[0] != "qwen3.5:4b" {
 		t.Errorf("recommended without a GPU = %v", got)

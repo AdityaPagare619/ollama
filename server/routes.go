@@ -113,8 +113,6 @@ type Server struct {
 	addr          net.Addr
 	sched         *Scheduler
 	defaultNumCtx int
-	totalVRAM     uint64
-	runSizing     *runSizing
 	requestLogger *inferenceRequestLogger
 	modelCaches   *modelCaches
 	metrics       metrics.Metrics
@@ -2498,7 +2496,6 @@ func (s *Server) GenerateRoutes() (http.Handler, error) {
 	r.POST("/api/experimental/web_search", s.WebSearchExperimentalHandler)
 	r.POST("/api/experimental/web_fetch", s.WebFetchExperimentalHandler)
 	r.GET("/api/experimental/model-recommendations", s.ModelRecommendationsExperimentalHandler)
-	r.GET("/api/experimental/run-picker", s.RunPickerExperimentalHandler)
 
 	// Inference
 	r.GET("/api/ps", s.PsHandler)
@@ -2544,18 +2541,6 @@ func (s *Server) ModelRecommendationsExperimentalHandler(c *gin.Context) {
 	slog.Debug("serving model recommendations", "recommendation_source", source, "count", len(recs))
 	c.JSON(http.StatusOK, api.ModelRecommendationsResponse{
 		Recommendations: recs,
-	})
-}
-
-func (s *Server) RunPickerExperimentalHandler(c *gin.Context) {
-	recs := defaultModelRecommendations
-	if s.modelCaches != nil && s.modelCaches.recommendations != nil {
-		recs = s.modelCaches.recommendations.Get()
-	}
-	c.JSON(http.StatusOK, api.RunPickerResponse{
-		Local:           s.runSizing.recommendation(),
-		Recommendations: recs,
-		VRAM:            s.totalVRAM,
 	})
 }
 
@@ -2661,17 +2646,11 @@ func Serve(ln net.Listener) error {
 	// This will log warnings to the log in case we have problems with detected GPUs
 	gpus := discover.GPUDevices(ctx, nil)
 	discover.LogDetails(gpus)
-	if len(gpus) > 0 {
-		mlx := gpus[0].Library == "Metal" && mlxrunner.CheckRuntime() == nil
-		s.runSizing = sizeRunModel(gpus, discover.GetSystemInfo(), mlx)
-	}
 
 	var totalVRAM uint64
 	for _, gpu := range gpus {
 		totalVRAM += gpu.TotalMemory - envconfig.GpuOverhead()
 	}
-
-	s.totalVRAM = totalVRAM
 
 	// Set default context based on VRAM tier
 	// Use slightly lower thresholds (47/23 GiB vs. 48/24 GiB) to account for small differences in the exact value

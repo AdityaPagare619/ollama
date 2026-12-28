@@ -6,7 +6,6 @@ package catalog
 
 import (
 	"cmp"
-	"context"
 	"slices"
 	"strings"
 
@@ -55,13 +54,6 @@ type Catalog struct {
 	more []Model
 }
 
-// Client is the part of the Ollama API that Load uses.
-type Client interface {
-	List(context.Context) (*api.ListResponse, error)
-	ModelRecommendationsExperimental(context.Context) (*api.ModelRecommendationsResponse, error)
-	RunPickerExperimental(context.Context) (*api.RunPickerResponse, error)
-}
-
 // Room is what a computer has to run models with.
 type Room struct {
 	// Bytes is how big a model can be: the GPU's memory, or without one,
@@ -69,45 +61,12 @@ type Room struct {
 	Bytes uint64
 	// CPU says there's no GPU, so big models are slow even if they fit.
 	CPU bool
-	// Pick is the model Ollama sized for the GPU, as ollama run offers.
-	Pick *api.LocalModelRecommendation
-}
-
-// RoomFor asks the server, which knows the GPU.
-func RoomFor(ctx context.Context, client Client) Room {
-	spare := Memory() / 4 * 3
-	r, err := client.RunPickerExperimental(ctx)
-	switch {
-	case err != nil:
-		// An older server doesn't say.
-		return Room{Bytes: spare}
-	case r.VRAM == 0:
-		return Room{Bytes: spare, CPU: true}
-	}
-	return Room{Bytes: r.VRAM, Pick: r.Local}
-}
-
-// Load builds the catalog from what the server has and recommends.
-func Load(ctx context.Context, client Client) (Catalog, error) {
-	list, err := client.List(ctx)
-	if err != nil {
-		return Catalog{}, err
-	}
-	var recommended []api.ModelRecommendation
-	if r, err := client.ModelRecommendationsExperimental(ctx); err == nil {
-		recommended = r.Recommendations
-	}
-	return Build(list.Models, recommended, RoomFor(ctx, client)), nil
 }
 
 // Build lists the recommended models, placed by what this computer has and
 // can run, and the other models here.
 func Build(installed []api.ListModelResponse, recommended []api.ModelRecommendation, room Room) Catalog {
 	var c Catalog
-	if p := room.Pick; p != nil {
-		recommended = slices.DeleteFunc(slices.Clone(recommended), func(r api.ModelRecommendation) bool { return Short(r.Model) == Short(p.Model) })
-		recommended = append(recommended, api.ModelRecommendation{Model: p.Model, ContextLength: p.ContextLength, VRAMBytes: p.VRAMBytes})
-	}
 	have := make(map[string]api.ListModelResponse)
 	for _, m := range installed {
 		if len(m.Capabilities) > 0 && !slices.Contains(m.Capabilities, model.CapabilityCompletion) {
@@ -235,10 +194,10 @@ func (c Catalog) Suggested() (Model, bool) {
 
 // suggest picks the model to start with, which runs privately and needs no
 // account where it can: the largest recommended model already here, or else the
-// one Ollama sized for the GPU, or the largest that fits, or without a GPU, the
-// smallest, or else the first in the cloud.
+// largest that fits, or without a GPU, the smallest, or else the first in the
+// cloud.
 func (c Catalog) suggest(room Room) (Model, bool) {
-	var here, pick, fits Model
+	var here, fits Model
 	for _, m := range c.Recommended {
 		switch {
 		case m.Cloud:
@@ -246,13 +205,11 @@ func (c Catalog) suggest(room Room) (Model, bool) {
 			if m.Size > here.Size && Fits(m.Size, room.Bytes) {
 				here = m
 			}
-		case room.Pick != nil && m.Name == Short(room.Pick.Model):
-			pick = m
 		case fits.Name == "" || (m.Size > fits.Size) != room.CPU:
 			fits = m
 		}
 	}
-	for _, m := range append([]Model{here, pick, fits}, c.Recommended...) {
+	for _, m := range append([]Model{here, fits}, c.Recommended...) {
 		if m.Name != "" {
 			return m, true
 		}

@@ -70,7 +70,7 @@ func (s *Server) prefs(ctx context.Context) Prefs {
 		p.Model = "gemma4:12b"
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		if c, err := catalog.Load(ctx, s.Client); err == nil {
+		if c, err := s.catalog(ctx); err == nil {
 			if m, ok := c.Suggested(); ok {
 				p.Model = m.Name
 			}
@@ -92,7 +92,7 @@ func (s *Server) prefs(ctx context.Context) Prefs {
 func (s *Server) here(ctx context.Context) string {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	c, err := catalog.Load(ctx, s.Client)
+	c, err := s.catalog(ctx)
 	if err != nil {
 		return ""
 	}

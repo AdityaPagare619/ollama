@@ -18,6 +18,8 @@ import (
 
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/app/catalog"
+	"github.com/ollama/ollama/app/server"
+	"github.com/ollama/ollama/format"
 	"github.com/ollama/ollama/internal/modelref"
 	"github.com/ollama/ollama/manifest"
 	modelname "github.com/ollama/ollama/types/model"
@@ -30,8 +32,52 @@ type ModelList struct {
 	Models []catalog.Model `json:"models"`
 }
 
+// catalog is what there is to pick from here.
+func (s *Server) catalog(ctx context.Context) (catalog.Catalog, error) {
+	list, err := s.Client.List(ctx)
+	if err != nil {
+		return catalog.Catalog{}, err
+	}
+	var recommended []api.ModelRecommendation
+	if r, err := s.Client.ModelRecommendationsExperimental(ctx); err == nil {
+		recommended = r.Recommendations
+	}
+	return catalog.Build(list.Models, recommended, s.room(ctx)), nil
+}
+
+// room is what this computer has to run models with, from what Ollama logs as
+// it starts. It's read once, as it stays the same.
+func (s *Server) room(ctx context.Context) catalog.Room {
+	if r := s.fits.Load(); r != nil {
+		return *r
+	}
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	var r catalog.Room
+	if info, err := server.GetInferenceInfo(ctx); err == nil {
+		r = roomOf(info.Computes)
+	}
+	s.fits.Store(&r)
+	return r
+}
+
+func roomOf(computes []server.InferenceCompute) (r catalog.Room) {
+	units := map[string]float64{"MiB": format.MebiByte, "GiB": format.GibiByte}
+	for _, c := range computes {
+		var n float64
+		var unit string
+		fmt.Sscan(c.VRAM, &n, &unit)
+		r.Bytes += uint64(n * units[unit])
+		r.CPU = c.Library == "cpu"
+	}
+	if r.CPU {
+		r.Bytes = r.Bytes / 4 * 3
+	}
+	return r
+}
+
 func (s *Server) models(ctx context.Context) (ModelList, error) {
-	c, err := catalog.Load(ctx, s.Client)
+	c, err := s.catalog(ctx)
 	if err != nil {
 		return ModelList{}, err
 	}
@@ -145,7 +191,7 @@ func (s *Server) lookUp(ctx context.Context, text string) ([]catalog.Model, erro
 	}
 	if size > 0 {
 		m := catalog.Model{Name: name, Label: name, Size: size}
-		if ref.Source == modelref.ModelSourceCloud || !catalog.Fits(size, catalog.RoomFor(ctx, s.Client).Bytes) {
+		if ref.Source == modelref.ModelSourceCloud || !catalog.Fits(size, s.room(ctx).Bytes) {
 			found = append(found, m)
 		} else {
 			found = slices.Insert(found, 0, m)

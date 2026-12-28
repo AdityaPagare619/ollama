@@ -16,6 +16,7 @@ import (
 
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/app/catalog"
+	"github.com/ollama/ollama/app/server"
 )
 
 // A model that isn't listed is found by its whole name, to download and in the
@@ -357,8 +358,6 @@ func TestFirstModelWithoutCloud(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/tags":
 			fmt.Fprint(w, `{"models":[{"name":"tiny:latest","size":2000000000}]}`)
-		case "/api/experimental/run-picker":
-			fmt.Fprint(w, `{"vram":3000000000}`)
 		case "/api/experimental/model-recommendations":
 			fmt.Fprint(w, `{"recommendations":[{"model":"glm-5.4:cloud"},{"model":"big","vram_bytes":12000000000}]}`)
 		}
@@ -367,6 +366,7 @@ func TestFirstModelWithoutCloud(t *testing.T) {
 	t.Setenv("OLLAMA_HOST", ts.URL)
 	s := newServer(t, filepath.Join(t.TempDir(), "db.sqlite"))
 	defer s.Close()
+	s.fits.Store(&catalog.Room{Bytes: 3e9})
 	settings, _ := s.Store.Settings()
 	settings.SelectedModel = ""
 	s.Store.SetSettings(settings)
@@ -374,6 +374,22 @@ func TestFirstModelWithoutCloud(t *testing.T) {
 		t.Setenv("OLLAMA_NO_CLOUD", off)
 		if got := s.prefs(t.Context()).Model; got != want {
 			t.Errorf("with OLLAMA_NO_CLOUD=%s, the model = %q, want %q", off, got, want)
+		}
+	}
+}
+
+func TestRoom(t *testing.T) {
+	for _, tt := range []struct {
+		logged []server.InferenceCompute
+		want   catalog.Room
+	}{
+		{[]server.InferenceCompute{{Library: "Metal", VRAM: "107.4 GiB"}}, catalog.Room{Bytes: 115319871897}},
+		{[]server.InferenceCompute{{Library: "CUDA", VRAM: "10.5 GiB"}, {Library: "ROCm", VRAM: "16.0 GiB"}}, catalog.Room{Bytes: 26<<30 + 512<<20}},
+		{[]server.InferenceCompute{{Library: "cpu", VRAM: "32.0 GiB"}}, catalog.Room{Bytes: 24 << 30, CPU: true}},
+		{nil, catalog.Room{}},
+	} {
+		if got := roomOf(tt.logged); got != tt.want {
+			t.Errorf("%+v has room %+v, want %+v", tt.logged, got, tt.want)
 		}
 	}
 }

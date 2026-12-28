@@ -106,6 +106,8 @@ type Server struct {
 	// signedOut is set while ollama.com last said the person isn't signed
 	// in, as the page last asked.
 	signedOut atomic.Bool
+	// fits is Server.room, once it's known.
+	fits atomic.Pointer[catalog.Room]
 	// plan is the person's plan on ollama.com as last heard. A new one may
 	// come with the web.
 	plan string
