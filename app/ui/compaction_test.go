@@ -66,3 +66,37 @@ func TestSummarized(t *testing.T) {
 	}
 	t.Fatalf("it's never summarized: %+v", snap.Chat.Context)
 }
+
+// TestCompacted checks what's left of a chat the person has summarized is the same
+// after the app starts again.
+func TestCompacted(t *testing.T) {
+	fake := &model{}
+	ts := httptest.NewServer(fake)
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	db := filepath.Join(t.TempDir(), "db.sqlite")
+	s := newServer(t, db)
+	c := handle[Summary](t, s, "chat.new", nil)
+	id := map[string]string{"id": c.ID}
+	for range 2 {
+		handle[any](t, s, "chat.send", map[string]string{"id": c.ID, "text": "say hello. " + strings.Repeat("Remember this. ", 200)})
+		waitDone(t, s, c.ID)
+	}
+	handle[any](t, s, "chat.compact", id)
+	waitFor(t, s, c.ID, func(b Block) bool { return b.Kind == "notice" && b.State == "done" })
+	waitDone(t, s, c.ID)
+	left := func() string {
+		s.chats.mu.Lock()
+		defer s.chats.mu.Unlock()
+		data, _ := json.Marshal(s.chats.views[c.ID].messages)
+		return string(data)
+	}
+	was := left()
+	s.Close()
+	s = newServer(t, db)
+	defer s.Close()
+	handle[Snapshot](t, s, "chat.open", id)
+	if now := left(); now != was || strings.Contains(now, "Remember this") {
+		t.Errorf("after starting again the model sees %.300s, not %.300s", now, was)
+	}
+}

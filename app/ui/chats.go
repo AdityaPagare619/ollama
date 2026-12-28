@@ -66,7 +66,7 @@ type Block struct {
 	// that it never got the message: its reply was stopped, or failed, first.
 	told, missed bool
 	// kept is how many of the person's latest messages the model still sees
-	// in full after a notice that the ones before were summarized.
+	// in full after a notice that the ones before were summarized, or noneKept.
 	kept *int
 	// Stats are how the reply an end block closes went.
 	Stats *Stats `json:"stats,omitempty"`

@@ -557,11 +557,16 @@ func earlier(kept []store.Message) []api.Message {
 
 // summarized is a conversation once all but the latest of the person's
 // messages, and what came after them, have been summarized. If none were kept,
-// the last one is still there, to say what the work was for.
+// the last one is still there, to say what the work was for, unless there was
+// none going on.
 func summarized(messages []api.Message, r toolResult) []api.Message {
+	summary := agent.CompactionSummaryMessages(r.Output, false)
 	kept := 1
 	if r.Kept != nil {
 		kept = *r.Kept
+	}
+	if kept == noneKept {
+		return summary
 	}
 	at := len(messages)
 	for n := max(kept, 1); at > 0 && n > 0; {
@@ -570,7 +575,6 @@ func summarized(messages []api.Message, r toolResult) []api.Message {
 		}
 	}
 	latest := slices.Clone(messages[at:])
-	summary := agent.CompactionSummaryMessages(r.Output, false)
 	if kept == 0 && len(latest) > 0 {
 		return append(latest[:1], summary...)
 	}

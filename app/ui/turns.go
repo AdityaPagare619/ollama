@@ -855,6 +855,10 @@ func (cs *chats) goOn(v *view) {
 	cs.start(v, q.m, q.p)
 }
 
+// noneKept says all of a chat was summarized, its last message too, as nothing
+// was going on in it.
+const noneKept = -1
+
 // compact summarizes a chat because the person asked, as happens by itself once
 // it fills the model's window.
 func (cs *chats) compact(id string, p Prefs) error {
@@ -892,6 +896,7 @@ func (cs *chats) compact(id string, p Prefs) error {
 			cs.noticed(v, t, "skipped", "Nothing to summarize yet", "")
 		default:
 			v.messages = result.Messages
+			result.KeptTurns = noneKept
 			cs.event(v, t, agent.Event{Payload: &agent.Compacted{Content: result.Summary, CompactionStats: result.CompactionStats}})
 		}
 		v.turn, v.info.Status = nil, was
