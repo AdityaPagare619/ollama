@@ -41,18 +41,22 @@ func (s *Server) catalog(ctx context.Context) (catalog.Catalog, error) {
 	return catalog.New(list.Models, s.room(ctx)), nil
 }
 
-// room is what this computer has to run models with, from what Ollama logs as
-// it starts. It's read once, as it stays the same.
+// logged is what Ollama logs about this computer as it starts.
+var logged = server.GetInferenceInfo
+
+// room is what this computer has to run models with, or unknown until Ollama
+// has logged it. Then it stays the same.
 func (s *Server) room(ctx context.Context) catalog.Room {
 	if r := s.fits.Load(); r != nil {
 		return *r
 	}
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	var r catalog.Room
-	if info, err := server.GetInferenceInfo(ctx); err == nil {
-		r = roomOf(info.Computes)
+	info, err := logged(ctx)
+	if err != nil {
+		return catalog.Room{}
 	}
+	r := roomOf(info.Computes)
 	s.fits.Store(&r)
 	return r
 }

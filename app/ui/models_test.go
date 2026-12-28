@@ -3,8 +3,10 @@
 package ui
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -574,6 +576,39 @@ func TestCloudOff(t *testing.T) {
 			t.Errorf("with cloud %v, %q was asked, want %q", on, got, want)
 		}
 		waitDone(t, s, c.ID)
+	}
+}
+
+// TestLateLog checks that what this computer has room for is looked up again if
+// Ollama hadn't logged it yet.
+func TestLateLog(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"models":[]}`)
+	}))
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	s := newServer(t, filepath.Join(t.TempDir(), "db.sqlite"))
+	defer s.Close()
+	s.fits.Store(nil)
+	was := logged
+	defer func() { logged = was }()
+	recommends := func(name string) bool {
+		for _, m := range handle[ModelList](t, s, "model.list", nil).Models {
+			if m.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	logged = func(context.Context) (*server.InferenceInfo, error) { return nil, errors.New("timeout") }
+	if !recommends("mistral-5-nano") {
+		t.Error("before it's known, a big model isn't recommended")
+	}
+	logged = func(context.Context) (*server.InferenceInfo, error) {
+		return &server.InferenceInfo{Computes: []server.InferenceCompute{{Library: "CUDA", VRAM: "12.0 GiB"}}}, nil
+	}
+	if recommends("mistral-5-nano") || !recommends("gemma4:12b") {
+		t.Error("with 12 GB, the models recommended don't fit it")
 	}
 }
 
