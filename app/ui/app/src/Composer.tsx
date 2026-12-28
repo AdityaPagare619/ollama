@@ -464,9 +464,10 @@ function FileChip({ file, onRemove }: { file: Outgoing; onRemove(): void }) {
   );
 }
 
-// looked is what ollama.com said of each model this run: whether it has a
-// newer version. A notice closed, or a model updated, is as if it hadn't.
-const looked = new Map<string, boolean>();
+// looked is when ollama.com was last asked of each model, and whether it has a
+// newer version. It's asked again after an hour. A notice closed, or a model
+// updated, is as if it hadn't, until the app starts again.
+const looked = new Map<string, { at: number; newer: Promise<boolean> }>();
 
 // Newer floats over the message box while ollama.com has a newer version of the
 // model in use, as the Ollama app always said, and downloads it in the chat.
@@ -477,15 +478,19 @@ function Newer({ or }: { or?: ReactNode }) {
   const [newer, setNewer] = useState(false);
 
   useEffect(() => {
-    setNewer(!!looked.get(model));
-    if (!model || isCloud(model) || looked.has(model)) return;
+    setNewer(false);
+    if (!model || isCloud(model)) return;
+    let last = looked.get(model);
+    if (!last || Date.now() - last.at > 3_600_000) {
+      const answer = call<{ newer: boolean }>("model.newer", { model });
+      last = { at: Date.now(), newer: answer.then(({ newer }) => newer) };
+      looked.set(model, last);
+    }
     let live = true;
-    call<{ newer: boolean }>("model.newer", { model })
-      .then(({ newer }) => {
-        looked.set(model, newer);
-        if (live) setNewer(newer);
-      })
-      .catch(() => {});
+    last.newer.then(
+      (newer) => live && setNewer(newer),
+      () => looked.delete(model),
+    );
     return () => {
       live = false;
     };
@@ -493,7 +498,7 @@ function Newer({ or }: { or?: ReactNode }) {
 
   if (!newer) return or;
   const close = () => {
-    looked.set(model, false);
+    looked.set(model, { at: Infinity, newer: Promise.resolve(false) });
     setNewer(false);
     focusComposer();
   };

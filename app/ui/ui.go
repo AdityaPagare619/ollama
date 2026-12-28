@@ -200,6 +200,9 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 		Always   bool   `json:"always"`
 		Model    string `json:"model"`
 		Effort   string `json:"effort"`
+		// Look has the account looked up with the cloud off too, as the person
+		// is looking at it.
+		Look bool `json:"look"`
 		// Prefs are those to change.
 		Prefs  json.RawMessage `json:"prefs"`
 		Ollama *Ollama         `json:"ollama"`
@@ -373,6 +376,9 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 	case "model.newer":
 		return map[string]bool{"newer": newer(ctx, a.Model)}, nil
 	case "account":
+		if off, _, _ := s.Store.CloudStatus(); off && !a.Look {
+			return nil, errors.New("the cloud is off")
+		}
 		a := account(ctx, s.Client)
 		s.signedOut.Store(a.SigninURL != "")
 		if a.Plan != "" {
@@ -806,7 +812,8 @@ func sentence(s string) string {
 // pullError is why a download stopped, in plain words if it's something the
 // person can do something about.
 func pullError(text string) string {
-	if p := catalog.ProblemOf(text); p != nil && p.Kind == "offline" {
+	// Stopped is what a chat with a model here calls an answer cut short.
+	if p := catalog.ProblemOf(text); p != nil && (p.Kind == "offline" || p.Kind == "stopped") {
 		return "check your internet connection"
 	}
 	if strings.Contains(text, "no space left") || strings.Contains(text, "not enough space") {

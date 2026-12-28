@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/app/catalog"
 	"github.com/ollama/ollama/app/server"
+	"github.com/ollama/ollama/app/version"
 )
 
 // A model that isn't listed is found by its whole name, to download and in the
@@ -38,7 +40,15 @@ func TestLookUp(t *testing.T) {
 		"alex/draw/blobs/draws":                 `{"capabilities":["image"]}`,
 	}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if body, ok := have[strings.TrimPrefix(r.URL.Path, "/v2/")]; ok {
+		if !strings.HasPrefix(r.UserAgent(), "ollama/"+version.Version+" (") || !strings.Contains(r.UserAgent(), " app/"+version.Version+" ") {
+			t.Errorf("%s is asked for as %q", r.URL.Path, r.UserAgent())
+		}
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/manifests/") {
+			t.Errorf("%s is read as if to pull it", r.URL.Path)
+		}
+		// A manifest's digest is its tag here.
+		w.Header().Set("Ollama-Content-Digest", path.Base(r.URL.Path))
+		if body, ok := have[strings.Replace(strings.TrimPrefix(r.URL.Path, "/v2/"), "/blobs/sha256:", "/manifests/", 1)]; ok {
 			fmt.Fprint(w, body)
 		} else if r.URL.Path == "/api/tags" {
 			fmt.Fprint(w, `{"models":[]}`)
@@ -576,6 +586,43 @@ func TestCloudOff(t *testing.T) {
 			t.Errorf("with cloud %v, %q was asked, want %q", on, got, want)
 		}
 		waitDone(t, s, c.ID)
+	}
+}
+
+// TestCloudOffAccount checks that with the cloud off, who's signed in is looked
+// up only where it shows.
+func TestCloudOffAccount(t *testing.T) {
+	asked := make(chan bool, 10)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/me" {
+			asked <- true
+		}
+		fmt.Fprint(w, `{"models":[]}`)
+	}))
+	defer ts.Close()
+	t.Setenv("OLLAMA_HOST", ts.URL)
+	s := newServer(t, filepath.Join(t.TempDir(), "db.sqlite"))
+	defer s.Close()
+
+	for _, tt := range []struct {
+		cloud, look bool
+		want        int
+	}{
+		{true, false, 1},
+		{false, false, 0},
+		{false, true, 1},
+	} {
+		if err := s.Store.SetCloudEnabled(tt.cloud); err != nil {
+			t.Fatal(err)
+		}
+		args, _ := json.Marshal(map[string]bool{"look": tt.look})
+		s.Handle(t.Context(), "account", args)
+		if got := len(asked); got != tt.want {
+			t.Errorf("cloud %v, looking %v: asked %d times, want %d", tt.cloud, tt.look, got, tt.want)
+		}
+		for len(asked) > 0 {
+			<-asked
+		}
 	}
 }
 

@@ -31,6 +31,9 @@ type Problem struct {
 var (
 	limitReason  = regexp.MustCompile(`(session|weekly|monthly|team) usage limit`)
 	unauthorized = regexp.MustCompile(`\b401\b|(?i)\b(unauthorized|not authenticated)\b`)
+	// offline is a connection that can't be made, or was lost, as macOS and
+	// Windows say it.
+	offline = regexp.MustCompile(`no such host|network is unreachable|unreachable network|no route to host|connection reset by peer|forcibly closed|i/o timeout|handshake timeout`)
 )
 
 // ProblemOf reads an error as the agent passes it on, with the server's or
@@ -58,9 +61,11 @@ func ProblemOf(message string) *Problem {
 		return &Problem{Kind: "signin"}
 	case strings.Contains(m, "model") && strings.Contains(m, "not found"):
 		return &Problem{Kind: "missing"}
-	case strings.Contains(m, "connection refused"), strings.Contains(m, "actively refused"):
+	case strings.Contains(m, "connection refused"), strings.Contains(m, "actively refused"),
+		// Lost with Ollama itself, on this computer.
+		strings.Contains(m, "->127.0.0.1:"):
 		return &Problem{Kind: "server"}
-	case strings.Contains(m, "no such host"), strings.Contains(m, "network is unreachable"), strings.Contains(m, "no route to host"):
+	case offline.MatchString(m):
 		return &Problem{Kind: "offline"}
 	case strings.Contains(m, "out of memory"), strings.Contains(m, "out-of-memory"), strings.Contains(m, "insufficient memory"), strings.Contains(m, "more system memory"):
 		return &Problem{Kind: "memory"}

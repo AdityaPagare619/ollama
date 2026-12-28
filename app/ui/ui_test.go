@@ -210,11 +210,7 @@ func newServer(t *testing.T, path string) *Server {
 	if err := st.SetSettings(settings); err != nil {
 		t.Fatal(err)
 	}
-	client, err := api.ClientFromEnvironment()
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := New(t.Context(), client, st, Host{})
+	s, err := New(t.Context(), NewClient(), st, Host{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -990,6 +986,9 @@ func TestSearch(t *testing.T) {
 func TestPullError(t *testing.T) {
 	for text, want := range map[string]string{
 		"max retries exceeded: dial tcp: lookup registry.ollama.ai: no such host":             "check your internet connection",
+		"max retries exceeded: read tcp 10.0.0.2:5000->1.2.3.4:443: connection reset by peer": "check your internet connection",
+		"max retries exceeded: unexpected EOF":                                                "check your internet connection",
+		"max retries exceeded: dial tcp 1.2.3.4:443: i/o timeout":                             "check your internet connection",
 		"max retries exceeded: write /models/blobs/sha256-1-partial: no space left on device": "there isn't enough disk space",
 		"write C:\\models\\blobs\\1: There is not enough space on the disk.":                  "there isn't enough disk space",
 		"digest mismatch, file must be downloaded again":                                      "digest mismatch, file must be downloaded again",

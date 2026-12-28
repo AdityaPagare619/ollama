@@ -164,7 +164,7 @@ func (s *Server) lookUp(ctx context.Context, text string) ([]catalog.Model, erro
 	if !n.IsValid() {
 		return found, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
 	name := catalog.Short(n.DisplayShortest())
@@ -218,7 +218,7 @@ func downloadSize(name string) int64 {
 // download is how big a model to download is, or 0 if there isn't one by that
 // name, or it says it can't chat.
 func download(ctx context.Context, n modelname.Name) (int64, error) {
-	resp, err := askManifest(ctx, http.MethodGet, n, manifest.MediaTypeManifest)
+	resp, err := readManifest(ctx, n)
 	if err != nil {
 		return 0, fmt.Errorf("couldn't reach %s", strings.Replace(n.Host, ollamaHost, "ollama.com", 1))
 	}
@@ -247,6 +247,20 @@ func download(ctx context.Context, n modelname.Name) (int64, error) {
 // ollamaHost is the host of the models on ollama.com.
 const ollamaHost = "registry.ollama.ai"
 
+// readManifest reads what a model is made of. Reading it by its name is how a
+// pull starts on ollama.com, so it's read by its digest there.
+func readManifest(ctx context.Context, n modelname.Name) (*http.Response, error) {
+	if n.Host != ollamaHost {
+		return askManifest(ctx, http.MethodGet, n, manifest.MediaTypeManifest)
+	}
+	resp, err := askManifest(ctx, http.MethodHead, n, manifest.MediaTypeManifest)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return resp, err
+	}
+	resp.Body.Close()
+	return askRegistry(ctx, http.MethodGet, n, "blobs/sha256:"+resp.Header.Get("ollama-content-digest"), "")
+}
+
 func askManifest(ctx context.Context, method string, n modelname.Name, accept string) (*http.Response, error) {
 	return askRegistry(ctx, method, n, "manifests/"+n.Tag, accept)
 }
@@ -264,7 +278,7 @@ func askRegistry(ctx context.Context, method string, n modelname.Name, part, acc
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
-	return http.DefaultClient.Do(req)
+	return web.Do(req)
 }
 
 // Efforts are how hard a model can think: off, on, or its levels; and how

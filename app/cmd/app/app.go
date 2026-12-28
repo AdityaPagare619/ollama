@@ -20,7 +20,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/app/auth"
 	"github.com/ollama/ollama/app/logrotate"
 	"github.com/ollama/ollama/app/server"
@@ -218,13 +217,8 @@ func main() {
 
 	upd := &updater.Updater{Store: st}
 
-	client, err := api.ClientFromEnvironment()
-	if err != nil {
-		slog.Error("failed to reach the ollama server", "error", err)
-		return
-	}
 	var restarting sync.Mutex
-	page, err = ui.New(ctx, client, st, ui.Host{
+	page, err = ui.New(ctx, ui.NewClient(), st, ui.Host{
 		PickFolder: pickFolder,
 		PickFiles:  pickFiles,
 		SaveFile:   saveFile,
@@ -373,13 +367,9 @@ func startHiddenTasks() {
 
 // signedIn reports whether this computer is signed in to ollama.com.
 func signedIn() bool {
-	client, err := api.ClientFromEnvironment()
-	if err != nil {
-		return false
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	u, err := client.Whoami(ctx)
+	u, err := ui.NewClient().Whoami(ctx)
 	return err == nil && u != nil && u.Name != ""
 }
 

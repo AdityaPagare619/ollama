@@ -457,10 +457,12 @@ export const lastAccount = JSON.parse(
 ) as Account | null;
 
 // refreshAccount looks again at who's signed in. Signing in happens in the
-// browser, so the app looks again when its window comes back.
+// browser, so the app looks again when its window comes back. With the cloud
+// off, that's only where the account shows.
 export async function refreshAccount() {
   try {
-    const account = await call<Account>("account");
+    const look = state.page === "settings" || !!state.app?.onboarding;
+    const account = await call<Account>("account", { look });
     set({ account, asked: true });
     const { signedIn, name, plan, avatar } = account;
     localStorage.setItem(
