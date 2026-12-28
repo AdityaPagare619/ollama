@@ -1,29 +1,24 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { call, computer } from "./bridge";
+import { call } from "./bridge";
 import {
   refreshAccount,
   refreshState,
   signIn,
   toast,
-  useDownload,
   useKept,
   useStore,
 } from "./store";
 import { Drawn } from "./icons";
-import { Icon, Mark, Pill, modelName } from "./ui";
+import { Mark, Pill } from "./ui";
 
-// Onboarding is the first run, over the whole window, in three steps: what
-// Ollama is, Ollama's cloud if the person wants it, and the model picked for
-// this computer, which downloads with their first message.
+// Onboarding is the first run, over the whole window, in two steps: what
+// Ollama is, and an account if the person wants one. A chat comes next, with
+// a model picked for this computer, which downloads with their first message.
 export function Onboarding() {
   const app = useStore((s) => s.app);
   const account = useStore((s) => s.account);
   const [o] = useKept("ollama");
-  const [models] = useKept("models");
   const [step, setStep] = useState(0);
-
-  const picked = models?.models.find((m) => m.name === app?.prefs.model);
-  const download = useDownload(picked);
 
   useEffect(() => {
     refreshAccount();
@@ -31,8 +26,7 @@ export function Onboarding() {
 
   if (!app) return null;
   // Without cloud there's nothing to sign in for, so that step goes.
-  const steps =
-    o?.cloud === false ? ["hello", "start"] : ["hello", "cloud", "start"];
+  const steps = o?.cloud === false ? ["hello"] : ["hello", "account"];
   const at = steps[step];
   const finish = () =>
     call("onboarding.finish").then(refreshState).catch(toast);
@@ -74,35 +68,17 @@ export function Onboarding() {
             </Buttons>
           </>
         )}
-        {at === "cloud" && (
+        {at === "account" && (
           <>
-            <span className="-ml-1 grid h-10 items-center">
-              <Icon name="cloud" size={40} />
-            </span>
-            <h1 className="mt-2 text-[26px] font-semibold">Add Cloud?</h1>
+            <h1 className="text-[26px] font-semibold">
+              {account?.signedIn
+                ? `Signed in as ${account.name}`
+                : "Sign in or create account"}
+            </h1>
             <p className="text-[15px] leading-normal text-text2">
-              For models too large to run on this {computer}, offload them to
-              Ollama's Zero Data Retention cloud. An account is free. Then
-              upgrade to a plan or add usage credits.
+              Run models too large for this computer on Ollama Cloud with zero
+              data retention and access the web for real-time information.
             </p>
-            {!account?.signedIn && (
-              <p className="text-[14px] text-muted">
-                Already have an account?{" "}
-                <button
-                  type="button"
-                  onClick={() => signIn()}
-                  className="text-ink underline underline-offset-4"
-                >
-                  Sign in
-                </button>
-              </p>
-            )}
-            {account?.signedIn && (
-              <p className="flex items-center gap-2 text-[14px] text-ink">
-                <Icon name="checkmark" size={12} weight="semibold" />
-                Signed in as {account.name}
-              </p>
-            )}
             <Buttons>
               <Pill onClick={back}>Back</Pill>
               <span className="flex-1" />
@@ -114,40 +90,36 @@ export function Onboarding() {
                 <>
                   <Pill onClick={next}>Not now</Pill>
                   <Pill primary onClick={() => signIn(true)}>
-                    Create an account
+                    Create account
                   </Pill>
                 </>
               )}
             </Buttons>
-          </>
-        )}
-        {at === "start" && (
-          <>
-            <Mark size={48} />
-            <h1 className="mt-2 text-[26px] font-semibold">You're ready</h1>
-            <p className="text-[15px] leading-normal text-text2">
-              {picked &&
-                (download
-                  ? `${modelName(picked.name)} will download with your first message (${download}).`
-                  : `${modelName(picked.name)} is ready to use.`)}
+            {/* Its room stays once they've signed in, so nothing moves. */}
+            <p
+              className={`text-right text-[14px] text-muted ${account?.signedIn ? "invisible" : ""}`}
+            >
+              Already have an account?{" "}
+              <button
+                type="button"
+                onClick={() => signIn()}
+                className="text-ink underline underline-offset-4"
+              >
+                Sign in
+              </button>
             </p>
-            <Buttons>
-              <Pill onClick={back}>Back</Pill>
-              <span className="flex-1" />
-              <Pill primary onClick={finish}>
-                Start using Ollama
-              </Pill>
-            </Buttons>
           </>
         )}
-        <div className="mt-3 flex justify-center gap-1.5">
-          {steps.map((s, i) => (
-            <span
-              key={s}
-              className={`size-1.5 rounded-full ${i === step ? "bg-ink" : "bg-active"}`}
-            />
-          ))}
-        </div>
+        {steps.length > 1 && (
+          <div className="mt-3 flex justify-center gap-1.5">
+            {steps.map((s, i) => (
+              <span
+                key={s}
+                className={`size-1.5 rounded-full ${i === step ? "bg-ink" : "bg-active"}`}
+              />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
