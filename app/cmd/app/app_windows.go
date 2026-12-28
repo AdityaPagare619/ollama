@@ -235,6 +235,18 @@ func createLoginShortcut() error {
 func LaunchNewApp() {
 }
 
+// revealCommand shows a folder, or a file in its folder. File Explorer reads
+// its command line its own way: only the path can be in quotes.
+func revealCommand(path string, folder bool) *exec.Cmd {
+	cmd := exec.Command("explorer.exe")
+	line := `explorer.exe "` + path + `"`
+	if !folder {
+		line = `explorer.exe /select,"` + path + `"`
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: line}
+	return cmd
+}
+
 func logStartup() {
 	slog.Info("starting Ollama", "app", appPath, "version", version.Version, "OS", updater.UserAgentOS)
 }

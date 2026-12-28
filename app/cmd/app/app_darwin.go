@@ -449,6 +449,14 @@ func LaunchNewApp() {
 	C.launchApp(appName)
 }
 
+// revealCommand shows a folder, or a file in its folder.
+func revealCommand(path string, folder bool) *exec.Cmd {
+	if folder {
+		return exec.Command("open", "-a", "Finder", path)
+	}
+	return exec.Command("open", "-R", path)
+}
+
 func registerLaunchAgent(hasCompletedFirstRun bool) {
 	// Remove any stale Login Item registrations
 	C.unregisterSelfFromLoginItem()

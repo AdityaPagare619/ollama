@@ -408,16 +408,7 @@ func reveal(path string) error {
 	if err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" {
-		if !info.IsDir() {
-			path = "/select," + path
-		}
-		return exec.Command("explorer.exe", path).Start()
-	}
-	if info.IsDir() {
-		return exec.Command("open", "-a", "Finder", path).Start()
-	}
-	return exec.Command("open", "-R", path).Start()
+	return revealCommand(path, info.IsDir()).Start()
 }
 
 // openInBrowser opens the specified URL in the default browser
