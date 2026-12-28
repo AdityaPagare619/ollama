@@ -90,6 +90,8 @@ const (
 	swHide             = 0
 	swShow             = 5
 	swRestore          = 9
+	swpNoSize          = 0x0001
+	swpNoMove          = 0x0002
 	swpNoZOrder        = 0x0004
 	swpNoActivate      = 0x0010
 	wsOverlappedWindow = 0x00cf0000
@@ -107,6 +109,10 @@ const (
 	dwmwaCaptionColor           = 35
 	dwmwaTextColor              = 36
 	dwmwcpRound                 = 2
+
+	// HWND_TOPMOST and HWND_NOTOPMOST, which are -1 and -2.
+	hwndTopmost   = ^uintptr(0)
+	hwndNoTopmost = ^uintptr(1)
 
 	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, which is -4.
 	dpiAwarenessPerMonitorV2 = ^uintptr(3)

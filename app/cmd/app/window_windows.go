@@ -96,7 +96,10 @@ func notify(n ui.Notice) {
 		return
 	}
 	if t := app.tray.Load(); t != nil {
-		t.Notify(n.Title, n.Body, func() { openUI("/c/" + n.Chat) })
+		t.Notify(n.Title, n.Body, func() {
+			openUI("/c/" + n.Chat)
+			onUI(false, func(w *pageWindow) { w.raise() })
+		})
 	}
 }
 
@@ -413,6 +416,14 @@ func (w *pageWindow) show() {
 	procSetForegroundWindow.Call(hwnd)
 	w.setWebViewVisible(true)
 	w.focus()
+}
+
+// raise puts the window above the others. A click on a notification is
+// Windows' own, so it doesn't let the app come forward as show does.
+func (w *pageWindow) raise() {
+	for _, after := range []uintptr{hwndTopmost, hwndNoTopmost} {
+		procSetWindowPos.Call(uintptr(w.hwnd), after, 0, 0, 0, 0, swpNoSize|swpNoMove|swpNoActivate)
+	}
 }
 
 // pageLoaded shows the window, if it was asked to, once the page has
