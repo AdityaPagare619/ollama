@@ -76,6 +76,7 @@ func (m *chatModel) replaceSent() {
 		return
 	}
 	m.turn.replacing = nil
+	m.transcript.finishView(m.sent)
 	m.transcript.cut(m.sent[r.at])
 	m.sent = m.sent[:r.at]
 	m.send(r.draft)

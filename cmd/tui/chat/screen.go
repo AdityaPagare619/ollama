@@ -93,14 +93,27 @@ func newScreen(out io.Writer, width, height int, wake func()) *screen {
 	return &screen{frameWriter: newFrameWriter(out, wake), width: width, height: height, ask: func(bool) {}}
 }
 
+// retry finishes a short write before making another frame. Rebuilding it
+// would lose finished lines, and repeating the prefix would print them twice.
+func (s *screen) retry() bool {
+	if len(s.pending.bytes) > 0 {
+		s.pending.retry = true
+		s.write(s.pending)
+		return true
+	}
+	if s.pending.bytes != nil {
+		// An error after the last byte. Redraw the live rows before
+		// counting a prompt as shown.
+		s.lost()
+		s.page = nil
+		s.pending = frame{}
+	}
+	return false
+}
+
 // draw hands over a frame: what's waiting, then the live rows. Only call it when
 // the screen is ready. It calls shown, if there is one, when they're on screen.
 func (s *screen) draw(rows []string, shown func()) {
-	if s.failed {
-		// The last frame updated the cache, but not the terminal.
-		s.lost()
-		s.page = nil
-	}
 	if slices.ContainsFunc(s.waiting, func(step step) bool { return step.asks }) {
 		shown = nil // The rows only come with the next frame.
 	}
@@ -137,7 +150,7 @@ func (s *screen) keepPushed(t *transcript, width, rows int) int {
 		if room -= rowHeight(row, width); room >= 0 {
 			continue
 		}
-		leave := t.keep(live, i+1)
+		leave, rest := t.keep(live, i+1)
 		if left := len(s.live); s.tmux && leave >= left {
 			// A long code line stays together. Restore any rows of it
 			// that tmux dropped below the cursor when the window shrank.
@@ -145,6 +158,9 @@ func (s *screen) keepPushed(t *transcript, width, rows int) int {
 			if leave > left {
 				s.do(step{rows: live[left:leave]})
 			}
+		}
+		if len(rest) > 0 {
+			s.do(step{rows: rest})
 		}
 		return leave
 	}
@@ -460,7 +476,9 @@ func (s *screen) release() {
 	}
 	s.drain()
 	s.look, s.locate = false, false // Something else would get the answer.
-	frame := s.frame(nil)
+	tail := s.pending.bytes
+	s.pending = frame{}
+	frame := append(tail, s.frame(nil)...)
 	if s.full {
 		s.do(step{page: -1})
 		frame = append(frame, s.frame(nil)...)

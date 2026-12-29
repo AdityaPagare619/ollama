@@ -244,6 +244,7 @@ func (m *chatModel) letGo() {
 		t.lost(t.size.rows)
 		t.unsure = false // It's too late to ask.
 	}
+	t.finishView(m.sent)
 	t.print()
 	t.redrawing = nil // It's done in one go.
 	m.screen.do(t.take()...)
@@ -435,6 +436,9 @@ func (m *chatModel) checkSize() (cmd tea.Cmd) {
 }
 
 func (m *chatModel) draw() (cmd tea.Cmd) {
+	if m.screen.retry() {
+		return nil
+	}
 	cmd = m.checkSize()
 	t := &m.transcript
 	if (t.broken != nil && t.unsure || t.given != nil) && !t.elsewhere() {
@@ -508,7 +512,7 @@ func (m *chatModel) redrawUnanswered() {
 
 func (m *chatModel) looking() *look {
 	t, live := &m.transcript, m.screen.live
-	if !t.exact || len(t.live.lines) > 0 { // While words are coming, it can't be told for sure.
+	if !t.exact || t.last != nil || len(t.live.lines) > 0 { // While words are coming, it can't be told for sure.
 		return &look{}
 	}
 	return &look{

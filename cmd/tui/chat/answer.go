@@ -185,40 +185,44 @@ func (m *transcript) finishBlock(b mdBlock) {
 // keep is for when the terminal has pushed the first live rows into the scrollback,
 // because they don't fit the window anymore. What they show of the answer counts as
 // printed the way it is, and nothing above them can be drawn again. It returns how
-// many rows that is: the rows of a long word, or of a row in a table, go together.
-func (m *transcript) keep(shown []string, rows int) int {
-	live, ends := &m.live, m.live.ends
+// many rows to leave and any continuation of the same line still to print.
+func (m *transcript) keep(shown []string, rows int) (int, []string) {
+	if m.last != nil {
+		return m.last.text.keep(shown, rows)
+	}
+	live := &m.live
+	// Ignore gaps above the text and the prompt and status below it.
+	pushed := clamp(rows-live.top, 0, live.tall)
+	thoughts := len(live.thoughtEnd)
 	var kept block
-	if top := live.tall - len(ends); len(ends) > 0 && live.tall > 0 && rows > top {
-		n := min(rows-top, len(ends))
+	var rest []string
+	switch {
+	case pushed > thoughts:
+		ends, n := live.ends, pushed-thoughts
 		for n < len(ends) && ends[n] == ends[n-1] {
 			n++
 		}
 		if end := slices.Max(ends[:n]); end > live.answer.printed {
 			m.printTo(end)
-			rows = max(rows, top+n)
+			// The rest of the same line belongs here too, even if only
+			// its start fit in the preview.
+			if through := thoughts + n; through > live.tall {
+				rest = live.lines[live.tall:through]
+			}
+			rows = max(rows, live.top+min(thoughts+n, live.tall))
 		}
-	} else if top := live.tall - len(live.lines); live.tall > 0 && rows > top && len(live.thoughtEnd) > 0 {
-		// Keep only the part that was on those rows. More may have arrived
-		// since the frame that the terminal wrapped.
-		end := live.thoughtEnd[min(rows-top, len(live.thoughtEnd))-1]
-		_, line := blankLines(live.thinking.String())
-		if line = tui.TerminalText(line); end <= len(line) {
-			kept = thoughtBlock(line[:end])
-			kept.gap = m.aboveThought()
-			live.thinking.Reset()
-			live.thinking.WriteString(strings.TrimPrefix(line[end:], " "))
-		}
+	case pushed > 0:
+		kept = m.takeThought(live.thoughtEnd[pushed-1])
 	}
 	live.answer.part, live.apart = nil, true
 	live.tall, live.thoughtEnd, live.ends = 0, nil, nil
-	kept.away = slices.Clone(shown[:min(rows, len(shown))])
+	kept.away = slices.Concat(shown[:min(rows, len(shown))], rest)
 	m.blocks = slices.Insert(m.blocks, m.done, kept)
 	m.done++
 	for i := range m.blocks[:m.done] {
 		m.blocks[i].stays = true
 	}
-	return rows
+	return rows, rest
 }
 
 // printTo counts the answer as printed up to a place in its text.
@@ -308,7 +312,7 @@ func (a *liveAnswer) layTable(r markdownRenderer, lines []mdLine, limit int) mdB
 	for ; n < len(lines) && !lines[n].half && strings.Contains(lines[n].text, "|"); n++ {
 		a.table.add(r.cut(lines[n], true))
 	}
-	b := mdBlock{kind: mdTable, rows: a.table.draw(r.width, limit), above: a.flow.above(mdTable, lines), lines: n, next: flow{any: true, block: true}}
+	b := mdBlock{kind: mdTable, rows: a.table.draw(r.width, r.from, limit), above: a.flow.above(mdTable, lines), lines: n, next: flow{any: true, block: true}}
 	b.open = r.growing && (n == len(lines) || lines[n].half)
 	for i := range b.rows {
 		b.rows[i].open = b.open
@@ -441,7 +445,7 @@ func (a *liveAnswer) rows(width, limit int) (rows []rowAt) {
 		} else if a.printed > 0 {
 			a.gap, b.rows = noRow, trimEmpty(b.rows)
 		}
-		for _, row := range b.rows[max(0, len(b.rows)-limit):] {
+		for _, row := range firstRows(b.rows, limit) {
 			add(row.text, row.end)
 		}
 	}
@@ -528,13 +532,35 @@ func (m *transcript) addThinking(text string) {
 func (m *transcript) commitThoughts() {
 	text := m.live.thinking.String()
 	done := strings.TrimRight(text[:strings.LastIndexByte(text, '\n')+1], " \t\r\n")
-	if done == "" || !m.thinking && m.live.answer.begun {
+	if done != "" && (m.thinking || !m.live.answer.begun) {
+		m.addThought(done)
+		_, rest, _ := strings.Cut(text[len(done):], "\n")
+		m.live.thinking.Reset()
+		m.live.thinking.WriteString(rest)
+	}
+	if !m.thinking || m.live.thinking.Len() < m.size.text() || !utf8.ValidString(m.live.thinking.String()) {
 		return
 	}
-	m.addThought(done)
-	_, rest, _ := strings.Cut(text[len(done):], "\n")
+	// As with an answer, leave the last complete row with the one still
+	// being written. A thought can run for pages without a newline.
+	if rows := m.liveThought(m.size.text()); len(rows) > 2 {
+		m.add(m.takeThought(rows[len(rows)-3].end))
+	}
+}
+
+// takeThought moves exactly the source covered by the wrapped rows. More
+// text may have arrived since those rows were drawn.
+func (m *transcript) takeThought(end int) block {
+	_, line := blankLines(m.live.thinking.String())
+	line = tui.TerminalText(line)
+	if end > len(line) { // A partial UTF-8 sequence was completed since the draw.
+		return block{}
+	}
+	b := thoughtBlock(line[:end])
+	b.gap = m.aboveThought()
 	m.live.thinking.Reset()
-	m.live.thinking.WriteString(rest)
+	m.live.thinking.WriteString(strings.TrimPrefix(line[end:], " "))
+	return b
 }
 
 // liveThought is the line of thinking that's still being written.

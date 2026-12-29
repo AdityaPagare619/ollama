@@ -13,6 +13,16 @@ type rowAt struct {
 	open bool // More text could still change it.
 }
 
+// firstRows keeps every wrap of the last source line together. Printing
+// even one of them moves the cursor in the source past that whole line.
+func firstRows(rows []rowAt, limit int) []rowAt {
+	n := min(len(rows), limit)
+	for n > 0 && n < len(rows) && rows[n].end == rows[n-1].end {
+		n++
+	}
+	return rows[:n]
+}
+
 // ahead is the end of rows that go with the one under them: empty ones, and the
 // lines in a table.
 const ahead = -1
@@ -171,6 +181,7 @@ func (m *transcript) take() []step {
 // print puts finished blocks above the live view, for the next frame. On the
 // full screen they wait.
 func (m *transcript) print() {
+	m.finishView(nil)
 	if m.elsewhere() {
 		return
 	}

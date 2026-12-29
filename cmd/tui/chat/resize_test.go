@@ -323,6 +323,62 @@ func TestResizeDuringLongLine(t *testing.T) {
 	}
 }
 
+// The terminal can wrap a preview after the model has moved on, but
+// before the next draw. Count the entire scrollback, not just the pane.
+func TestResizeBeforeNextFrame(t *testing.T) {
+	for _, kind := range []string{"thought", "answer", "code", "table", "cell"} {
+		w := session{app: "tmux", width: 100, height: 24, shell: 3}.open(t)
+		text := numbers(0, 100)
+		width, height := 80, 24
+		switch kind {
+		case "thought", "answer":
+			w.do("thoughts")
+			w.do("think " + text)
+		case "code":
+			w.write("```go\n" + text)
+		case "table":
+			w.write("name | other\n---|---\n" + strings.ReplaceAll(text, " words ", " words | some other words\n") + " | end\n")
+			width, height = 20, 16
+		case "cell":
+			w.write("name | other\n---|---\nitem | " + text + "\n")
+			width, height = 40, 12
+		}
+		w.settle()
+		if kind == "answer" {
+			w.write("Done.")
+			width, height = 40, 12
+		}
+		if kind == "code" {
+			w.write("\n```\n")
+			w.transcript.finish("", nil, w.state)
+			w.turn = nil
+			w.send(draft{input: []rune("next question")})
+			width, height = 40, 12
+		}
+		w.resize(width, height)
+		w.settle()
+		if w.turn != nil {
+			w.write("\n\nFinished.")
+			w.transcript.finish("", nil, w.state)
+			w.turn = nil
+		} else if !strings.Contains(words(rowTexts(w.transcript.blocks[w.sent[0].blocks].render(80))), "nextquestion") {
+			t.Fatal("the queued message moved")
+		}
+		w.settle()
+		w.resize(100, 30)
+		w.settle()
+		for _, rows := range [][]string{w.term.text(), w.transcript.all(w.layout)} {
+			got := numbered.FindAllString(ansi.Strip(words(rows)), -1)
+			if !slices.Equal(got, numbered.FindAllString(text, -1)) {
+				t.Fatalf("%s: %v", kind, got)
+			}
+			if kind == "cell" && !strings.Contains(words(rows), "┘") {
+				t.Fatal("the table lost its bottom border")
+			}
+		}
+	}
+}
+
 // A thought can come in the middle of an answer. It's kept with the words under it.
 func TestThoughtThatDoesntFit(t *testing.T) {
 	w := openWindow(t, "kitty", 100, 20)
@@ -404,11 +460,11 @@ func TestTextWidth(t *testing.T) {
 	}
 }
 
-// With the slash menu there can be more rows than a small window has.
+// A short menu still shows the prompt and the selected command.
 func TestMenuInASmallWindow(t *testing.T) {
 	inColor(t)
 	for _, app := range []string{"kitty", "Ghostty", "VS Code", "tmux"} {
-		for _, height := range []int{6, 12, 17} {
+		for _, height := range []int{6, 8, 12, 17} {
 			w := session{app: app, width: 100, height: height, shell: 30}.open(t)
 			for i := range 8 {
 				w.state.Commands = append(w.state.Commands, Command{Name: fmt.Sprintf("/command%d", i)})
@@ -417,6 +473,9 @@ func TestMenuInASmallWindow(t *testing.T) {
 			w.frame()
 			w.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 			w.frame()
+			if view := strings.Join(w.term.text(), "\n"); !strings.Contains(view, ">>> /") || !strings.Contains(view, "/command0") {
+				t.Fatalf("%s, %d rows:\n%s", app, height, view)
+			}
 			prompts := 2              // The question has one too.
 			if w.pushes(99, height) { // Ghostty pushes that off, and there it stays.
 				prompts++

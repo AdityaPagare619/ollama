@@ -20,13 +20,16 @@ type chatCompletion struct {
 const menuRows = 6
 
 // menuLines opens under the box, so the box stays where it is.
-func (m *composer) menuLines(s State, width int) []string {
+func (m *composer) menuLines(s State, width, room int) []string {
+	if room < 1 {
+		return nil
+	}
 	completions := m.completions(s)
 	if len(completions) == 0 {
 		return nil
 	}
 	selected := clamp(m.complete, 0, len(completions)-1)
-	start, end := completionWindow(len(completions), selected, menuRows)
+	start, end := completionWindow(len(completions), selected, min(menuRows, room))
 	nameWidth := 0
 	for _, c := range completions[start:end] {
 		nameWidth = max(nameWidth, lipgloss.Width(c.label))
@@ -43,7 +46,7 @@ func (m *composer) menuLines(s State, width int) []string {
 		row := style.Render(mark+" "+label+pad) + gray.Render(description) // Under what's typed.
 		lines = append(lines, ansi.Truncate(row, width, "…"))
 	}
-	if more := len(completions) - end; more > 0 {
+	if more := len(completions) - end; more > 0 && len(lines) < room {
 		lines = append(lines, typed(false, gray.Render(fmt.Sprintf("%d more", more))))
 	}
 	return lines

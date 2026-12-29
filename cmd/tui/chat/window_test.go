@@ -218,7 +218,7 @@ var (
 func (w *window) wrong() string {
 	live := len(w.transcript.live.lines)
 	switch {
-	case w.news, w.screen.full, w.transcript.look != nil, w.transcript.leftovers(), w.transcript.redrawing != nil, w.transcript.broken != nil, live > 0 && w.transcript.live.tall == 0, w.layout.columns < w.layout.width:
+	case w.news, w.screen.full, w.transcript.look != nil, w.transcript.leftovers(), w.transcript.redrawing != nil, w.transcript.broken != nil, w.transcript.live.tall < live, w.layout.columns < w.layout.width:
 		return "" // Not everything is on the screen.
 	case w.transcript.rows > w.term.height:
 		return fmt.Sprintf("%d live rows in a window of %d", w.transcript.rows, w.term.height)

@@ -244,6 +244,35 @@ func TestLongLineInATallerWindow(t *testing.T) {
 	}
 }
 
+type partialWrite struct {
+	io.Writer
+	limit int
+}
+
+func (w partialWrite) Write(p []byte) (int, error) {
+	n, _ := w.Writer.Write(p[:min(w.limit, len(p))])
+	return n, io.ErrShortWrite
+}
+
+func TestRetryFinalFrame(t *testing.T) {
+	for _, limit := range []int{0, 80} {
+		w := session{app: "tmux", width: 80, height: 24}.open(t)
+		w.write("Before")
+		w.settle()
+		w.write(" the end.\n\nLast line.")
+		w.transcript.finish("", nil, w.state)
+		w.turn = nil
+		w.screen.out = partialWrite{w.term, limit}
+		w.frame()
+		w.screen.out = w.term
+		w.settle()
+		page := strings.Join(w.term.text(), "\n")
+		if strings.Count(page, "Before") != 1 || !strings.Contains(page, "Before the end.\n\nLast line.") {
+			t.Fatalf("write stopped at %d bytes: %q", limit, page)
+		}
+	}
+}
+
 type slowTerminal struct {
 	mu   sync.Mutex
 	open chan struct{}

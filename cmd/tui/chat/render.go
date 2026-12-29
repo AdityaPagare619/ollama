@@ -28,6 +28,7 @@ func (l layout) contentRows(boxHeight int) int { return max(0, l.height-boxHeigh
 // frame is what's live on the screen now. It first moves what's finished above it.
 func (m *chatModel) frame() []string {
 	t := &m.transcript
+	t.finishView(m.sent)
 	t.commitThoughts()
 	t.commit(m.state.WordWrap)
 	t.print()
@@ -45,10 +46,8 @@ func (m *chatModel) frame() []string {
 	}
 	above = above[clamp(len(above)+len(rows)-t.size.rows, 0, len(above)):] // It can be more than there's room for.
 	rows = append(above, rows...)
-	if t.live.tall > 0 {
-		t.live.tall += len(above)
-	}
-	if over := len(rows) - t.size.rows; over > 0 { // The slash menu can be too much for a small window.
+	t.live.top = len(above)
+	if over := len(rows) - t.size.rows; over > 0 {
 		rows, t.live.tall = rows[over:], 0
 	}
 	t.drawn(len(rows))
@@ -74,8 +73,9 @@ func (m *chatModel) view() string {
 		m.composer.hint = "Send a message (/? for help)"
 	}
 	box := append(m.composer.box(l), "")
+	menu := m.composer.menuLines(m.state, l.width, l.rows-len(box))
 	var lines, next []string
-	page := l.contentRows(len(box) + 1)
+	page := l.contentRows(len(box) + max(1, len(menu)))
 	if m.turn != nil {
 		next = m.queuedRows(l.text())
 		next = next[max(0, len(next)-page):]
@@ -90,7 +90,7 @@ func (m *chatModel) view() string {
 	}
 	lines = slices.Concat(lines, t.hold(len(lines), page), next)
 	lines = append(lines, box...)
-	if menu := m.composer.menuLines(m.state, l.width); len(menu) > 0 {
+	if len(menu) > 0 {
 		return strings.Join(append(lines, menu...), "\n")
 	}
 	return strings.Join(append(lines, m.footer(l.width)), "\n")

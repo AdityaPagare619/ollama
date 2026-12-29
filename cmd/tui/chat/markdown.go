@@ -221,7 +221,7 @@ func (r markdownRenderer) block(lines []mdLine, f flow) mdBlock {
 		for b.lines = 0; b.lines < len(lines) && strings.Contains(lines[b.lines].text, "|"); b.lines++ {
 			table.add(r.cut(lines[b.lines], true))
 		}
-		b.rows = table.draw(r.width, math.MaxInt)
+		b.rows = table.draw(r.width, 0, math.MaxInt)
 		all = r.ends(lines, b.lines) || b.lines < len(lines) && lines[b.lines].half // Its bar can still come.
 		b.next.block = true
 	case mdRule: // The space says it without a line.
@@ -1222,8 +1222,8 @@ func (t *markdownTable) columns(width int) []int {
 	return widths
 }
 
-// draw returns the last rows of the drawing, up to the limit.
-func (t *markdownTable) draw(width, limit int) []rowAt {
+// draw returns the first rows after what's already printed.
+func (t *markdownTable) draw(width, from, limit int) []rowAt {
 	if widths := t.columns(width); width != t.width || !slices.Equal(widths, t.widths) {
 		t.width, t.widths, t.list, t.done = width, widths, widths == nil, 0
 		t.drawn = []rowAt{{text: t.rule("┌", "┬", "┐"), end: ahead}}
@@ -1234,14 +1234,10 @@ func (t *markdownTable) draw(width, limit int) []rowAt {
 			break
 		}
 	}
-	if !t.list {
-		first := max(0, len(t.drawn)+1-limit)
-		return append(slices.Clone(t.drawn[first:]), rowAt{text: t.rule("└", "┴", "┘"), end: t.ends[len(t.ends)-1]})
-	}
-	if len(t.rows) == 1 {
+	if t.list && len(t.rows) == 1 {
 		return tableRowAt(markdownTableList(t.rows, width), t.ends[0])
 	}
-	if t.done == 0 {
+	if t.list && t.done == 0 {
 		t.done, t.drawn = 1, nil
 	}
 	for ; t.done < len(t.rows); t.done++ {
@@ -1250,7 +1246,15 @@ func (t *markdownTable) draw(width, limit int) []rowAt {
 		}
 		t.drawn = append(t.drawn, tableRowAt(markdownTableList([][]markdownCell{t.rows[0], t.rows[t.done]}, width), t.ends[t.done])...)
 	}
-	return slices.Clone(t.drawn[max(0, len(t.drawn)-limit):])
+	rows := t.drawn
+	if from > 0 {
+		rows = between(rows, from, math.MaxInt)
+	}
+	drawn := slices.Clone(firstRows(rows, limit))
+	if !t.list && len(drawn) == len(rows) {
+		drawn = append(drawn, rowAt{text: t.rule("└", "┴", "┘"), end: t.ends[len(t.ends)-1]})
+	}
+	return drawn
 }
 
 func (t *markdownTable) rule(left, middle, right string) string {

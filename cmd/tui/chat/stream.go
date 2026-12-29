@@ -23,6 +23,7 @@ type transcript struct {
 	tally      tally
 	estimated  bool
 	live       liveResponse
+	last       *lastView
 	reader     *reader
 	page       *textPage
 
@@ -55,18 +56,78 @@ type liveResponse struct {
 	word       string     // the one that shows, unless words came last
 	doing      string     // the one that's true now, and since when
 	doingSince time.Time
-	reading    int             // new tokens in the request, until the model starts to answer
+	reading    int // new tokens in the request, until the model starts to answer
+	liveText
+	since     time.Time // the last words, or when the word that shows began
+	approvals map[string]toolApproval
+	reached   int  // how far down the prompt came
+	held      bool // It doesn't go back up from there.
+}
+
+// The rows and their source travel together, even when another stream begins.
+type liveText struct {
 	thinking   strings.Builder // what isn't printed yet
 	answer     liveAnswer
-	apart      bool      // something else was printed in the middle of it
-	since      time.Time // the last words, or when the word that shows began
-	approvals  map[string]toolApproval
+	apart      bool // something else was printed in the middle of it
 	lines      []string
 	thoughtEnd []int // where the first rows end in the line of thinking
 	ends       []int // where in the answer the last of those end
-	tall       int   // rows of the live view down to the last of those, if they all show
-	reached    int   // how far down the prompt came
-	held       bool  // It doesn't go back up from there.
+	top, tall  int   // first row of text and how many of its rows show
+}
+
+// lastView keeps the source of the rows still on the terminal when a stream
+// ends between frames. A resize can still move them into scrollback. Finish
+// them at the next draw, ahead of anything that arrived in the meantime.
+type lastView struct {
+	at   int
+	wrap bool
+	text transcript
+}
+
+func (m *transcript) holdView(wrap bool) bool {
+	l := &m.live
+	if l.tall == 0 {
+		return false
+	}
+	v := &lastView{at: len(m.blocks), wrap: wrap}
+	t := &v.text
+	t.size, t.thinking, t.done = m.size, m.thinking, m.done
+	t.blocks = m.blocks[:v.at:v.at]
+	// Builders can't be moved after a write. The complete answer is
+	// already in lastAnswer. Only the unfinished thought needs its text.
+	thought := l.thinking.String()
+	l.thinking.Reset()
+	l.answer.all.Reset()
+	t.live.liveText, l.liveText = l.liveText, liveText{}
+	t.live.thinking.WriteString(thought)
+	m.last = v
+	return true
+}
+
+func (m *transcript) finishView(sent []sent) {
+	v := m.last
+	if v == nil {
+		return
+	}
+	m.last = nil
+	t := &v.text
+	later := m.blocks[v.at:]
+	if t.done == m.done {
+		// No resize took ownership of these blocks. Keep just the new
+		// ones aside so ending the stream needn't copy the conversation.
+		later = slices.Clone(later)
+		t.blocks = m.blocks[:v.at]
+	}
+	t.think()
+	if t.live.answer.begun {
+		t.end(v.wrap)
+	}
+	// A queued message can start before the previous frame is drawn.
+	for i := len(sent) - 1; i >= 0 && sent[i].blocks >= v.at; i-- {
+		sent[i].blocks += len(t.blocks) - v.at
+	}
+	m.blocks = append(t.blocks, later...)
+	m.done, m.faded = t.done, m.faded || t.faded
 }
 
 // say shows a word for what goes on now, without waiting to see if it lasts.
@@ -209,13 +270,19 @@ func styledRows(text string, width int, style lipgloss.Style) []string {
 }
 
 func (m *transcript) flush(s State) {
-	m.think()
-	m.live.lines, m.live.thoughtEnd, m.live.ends = nil, nil, nil
-	if answer := m.live.answer.all.String(); answer != "" {
+	answer := m.live.answer.all.String()
+	if answer != "" {
 		if strings.TrimSpace(answer) != "" {
 			m.waiting = false
 		}
 		m.lastAnswer = answer
+	}
+	if m.holdView(s.WordWrap) {
+		return
+	}
+	m.think()
+	m.live.lines, m.live.thoughtEnd, m.live.ends = nil, nil, nil
+	if answer != "" {
 		m.end(s.WordWrap)
 	}
 	m.live.answer = liveAnswer{}
@@ -238,7 +305,7 @@ func (m *transcript) event(e agent.Event, s State) {
 		}
 	case *agent.MessageDelta:
 		m.live.reading = 0
-		if m.live.answer.all.Len() == 0 {
+		if m.live.answer.all.Len() == 0 && !m.holdView(s.WordWrap) {
 			m.think()
 		}
 		m.live.answer.add(data.Content)
@@ -319,16 +386,15 @@ func (m *transcript) event(e agent.Event, s State) {
 
 const outputKept = 8 << 10 // of a command that's running, whose last rows show
 
-// visibleLines are the live rows: what's being written, the step in progress, and the wait
-// for either. If there are too many, only the last ones show.
+// visibleLines keeps a prefix of what's being written. A suffix without the
+// rows above it could get into scrollback ahead of them on the next resize.
 func (m *transcript) visibleLines(wait string, available int) []string {
-	lines := slices.Clone(m.live.lines)
-	m.live.tall = len(lines)
+	var below []string
 	add := func(row string) {
-		if len(lines) > 0 {
-			lines = append(lines, "")
+		if len(m.live.lines)+len(below) > 0 {
+			below = append(below, "")
 		}
-		lines = append(lines, row)
+		below = append(below, row)
 	}
 	if step := m.live.running; step != nil {
 		add(stepLine(*step, m.size.text(), ""))
@@ -336,10 +402,9 @@ func (m *transcript) visibleLines(wait string, available int) []string {
 	if wait != "" {
 		add(wait)
 	}
-	if over := len(lines) - available; over > 0 {
-		m.live.tall, lines = 0, lines[over:]
-	}
-	return lines
+	below = below[max(0, len(below)-available):]
+	m.live.tall = min(len(m.live.lines), available-len(below))
+	return slices.Concat(m.live.lines[:m.live.tall], below)
 }
 
 // aboveLive is the space between what's printed and the live rows.
