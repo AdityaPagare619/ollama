@@ -273,9 +273,7 @@ function forget(id: string) {
 function changed(chat: Summary) {
   const open = state.open;
   const chats = state.chats.filter((c) => c.id !== chat.id);
-  if (!chat.incognito && (chat.status || chat.title !== "New chat")) {
-    chats.push(chat);
-  }
+  if (!chat.incognito && !chat.empty) chats.push(chat);
   chats.sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated));
   set({ chats });
   if (open?.chat.id === chat.id) {
