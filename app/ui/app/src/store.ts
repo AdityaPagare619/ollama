@@ -15,7 +15,6 @@ import type {
   Page,
   Prefs,
   Pull,
-  PutBack,
   Queued,
   Snapshot,
   Summary,
@@ -670,29 +669,19 @@ export function startEditing(block: string | null) {
   set({ editing: block });
 }
 
-// editMessage changes a message, and the chat carries on from there.
-// With restore, the files changed since are put back. With again, it's as it
-// was, only to be answered again. It says whether it did.
+// editMessage changes a message, and the chat carries on from there. It says
+// whether it did.
 export async function editMessage(
   block: string,
   text: string,
-  restore = false,
-  again = false,
 ): Promise<boolean> {
   const open = state.open;
   if (!open) return false;
   const id = open.chat.id;
   try {
     if (open.queued?.length) putBack(id, await call("chat.unqueue", { id }));
-    const r = await call<PutBack>("chat.edit", {
-      id,
-      block,
-      text,
-      restore,
-      again,
-    });
+    await call("chat.edit", { id, block, text });
     set({ editing: null, reply: null });
-    leftAlone(r);
     return true;
   } catch (err) {
     toast(err);
@@ -700,33 +689,10 @@ export async function editMessage(
   }
 }
 
-// again has the reply to a message written again. If it changed files, the
-// message opens, to say what happens to them.
-export async function again(block: string) {
+// again has the reply to a message written again.
+export function again(block: string) {
   const b = state.open?.blocks.find((b) => b.id === block);
-  if (!b) return;
-  try {
-    const id = state.open!.chat.id;
-    if (await call<number>("chat.since", { id, block })) startEditing(block);
-    else await editMessage(block, b.text ?? "", false, true);
-  } catch (err) {
-    toast(err);
-  }
-}
-
-// unedit undoes the last edit.
-export function unedit(id: string) {
-  call("chat.unedit", { id }).catch(toast);
-}
-
-// undoChanges puts back the files a reply changed, or with redo, changes
-// them again.
-export async function undoChanges(id: string, block: string, redo: boolean) {
-  try {
-    leftAlone(await call<PutBack>("chat.undo", { id, block, redo }));
-  } catch (err) {
-    toast(err);
-  }
+  if (b) editMessage(block, b.text ?? "");
 }
 
 // commandTo stops a running command, or sends it to the background.
@@ -740,17 +706,6 @@ export async function commandTo(
   } catch (err) {
     toast(err);
   }
-}
-
-// leftAlone says which files weren't put back.
-function leftAlone({ skipped = [] }: PutBack) {
-  if (!skipped.length) return;
-  const name = skipped[0].split("/").pop();
-  toast(
-    skipped.length === 1
-      ? `${name} has changed since, so it wasn't restored`
-      : `${skipped.length} files have changed since, so they weren't restored`,
-  );
 }
 
 // setFolder changes the folder a chat works in.

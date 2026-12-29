@@ -8,14 +8,13 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { call } from "./bridge";
 import { Guard } from "./Guard";
 import { named } from "./Keys";
 import { Markdown, begun } from "./Markdown";
 import { Layer, panel } from "./Menu";
 import { Picture } from "./Picture";
 import { changed } from "./motion";
-import { Counts, Diff, UndoButton, filesChanged } from "./Side";
+import { Counts, Diff, filesChanged } from "./Side";
 import {
   agentMode,
   commandTo,
@@ -31,18 +30,16 @@ import {
   signIn,
   skipWeb,
   startEditing,
-  unedit,
   useStore,
   waiting,
 } from "./store";
-import type { Attached, Block, Review, Summary } from "./types";
+import type { Attached, Block, Changed, Review, Summary } from "./types";
 import {
   Bar,
   CopyButton,
   FileTile,
   Icon,
   Pill,
-  Switch,
   ago,
   amount,
   askCard,
@@ -201,11 +198,11 @@ export function Thread({ chat, blocks }: { chat: Summary; blocks: Block[] }) {
                   editing === b.id ? (
                     <EditBox chat={id} block={b} />
                   ) : (
-                    <Said block={b} chat={id} edited={chat.edited === b.id} />
+                    <Said block={b} chat={id} />
                   )
                 ) : (
                   <BlockView
-                    chat={b.kind === "end" && b.changes ? chat : id}
+                    chat={id}
                     block={b}
                     said={said.get(b.id)}
                     live={working && b === last}
@@ -313,17 +310,14 @@ function useNear() {
 }
 
 // Said is a message in the transcript. Under it, while the pointer's there,
-// are when it was, and buttons to change it and to copy it. The one last
-// changed says so there, and can be as it was. They take no room, so nothing
-// moves as they come and go.
+// are when it was, and buttons to change it and to copy it. They take no room,
+// so nothing moves as they come and go.
 const Said = memo(function Said({
   block: b,
   chat,
-  edited,
 }: {
   block: Block;
   chat: string;
-  edited: boolean;
 }) {
   const box = useNear();
   return (
@@ -355,19 +349,6 @@ const Said = memo(function Said({
             <RequestButton block={b.id} />
             {b.text?.trim() && <CopyButton text={b.text} />}
           </span>
-          {edited && (
-            <span className="flex h-6 items-center pr-0.5 pl-2">
-              Edited ·
-              <button
-                type="button"
-                title="Undo edit"
-                onClick={() => unedit(chat)}
-                className="ml-0.5 rounded-[6px] px-1 py-0.5 font-medium text-text2 hover:bg-hover hover:text-ink"
-              >
-                Undo
-              </button>
-            </span>
-          )}
         </div>
       </div>
     </div>
@@ -376,14 +357,11 @@ const Said = memo(function Said({
 
 // EditBox is a message being changed: a text box the size of its bubble,
 // where it was, that grows with what's typed. Sending it carries the chat on
-// from there, without what came after; if files changed since, it offers to
-// put them back. Return sends it. Escape leaves it as it was, and so does
-// clicking away before anything's typed.
+// from there, without what came after. Return sends it. Escape leaves it as it
+// was, and so does clicking away before anything's typed.
 function EditBox({ chat, block: b }: { chat: string; block: Block }) {
   const was = b.text ?? "";
   const [text, setText] = useState(was);
-  const [since, setSince] = useState(0);
-  const [restore, setRestore] = useState(true);
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const bubble = useSnug(text);
@@ -393,9 +371,6 @@ function EditBox({ chat, block: b }: { chat: string; block: Block }) {
     el.focus({ preventScroll: true });
     el.setSelectionRange(at, at);
     el.form!.scrollIntoView({ block: "nearest" });
-    call<number>("chat.since", { id: chat, block: b.id })
-      .then(setSince)
-      .catch(() => {});
   }, [chat, b.id]);
   const ready = !!text.trim() || !!b.files?.length;
   const save = async () => {
@@ -403,7 +378,7 @@ function EditBox({ chat, block: b }: { chat: string; block: Block }) {
     setSending(true);
     changed.top = box.current!.form!.getBoundingClientRect().top;
     changed.at = Date.now();
-    if (!(await editMessage(b.id, text.trim(), since > 0 && restore))) {
+    if (!(await editMessage(b.id, text.trim()))) {
       changed.at = Infinity;
       setSending(false);
     }
@@ -462,19 +437,6 @@ function EditBox({ chat, block: b }: { chat: string; block: Block }) {
       </div>
       <div className="relative h-0 self-stretch">
         <div className="absolute top-0 right-0 flex h-7 items-center pt-1 text-[12px] whitespace-nowrap text-muted">
-          {since > 0 && (
-            <label
-              title="Files changed by commands won't be restored"
-              className="mr-2 flex items-center gap-2"
-            >
-              Restore {since} changed {since === 1 ? "file" : "files"}
-              <Switch
-                checked={restore}
-                onChange={setRestore}
-                label="Restore files"
-              />
-            </label>
-          )}
           <button
             type="button"
             title="Cancel (Esc)"
@@ -588,8 +550,7 @@ const BlockView = memo(function BlockView({
   retry,
   mute,
 }: {
-  // chat is the chat's ID, or all of it for what can be undone in it.
-  chat: string | Summary;
+  chat: string;
   block: Block;
   said?: string;
   // live says the block is what the model is writing now, until when the
@@ -603,7 +564,7 @@ const BlockView = memo(function BlockView({
   // mute says the reply was stopped with nothing said.
   mute?: boolean;
 }) {
-  // What a reply changed shows in agent mode, which can show and undo it.
+  // What a reply changed shows in agent mode, which can show more of it.
   const changes = useStore(agentMode) ? b.changes : undefined;
   switch (b.kind) {
     case "text":
@@ -635,9 +596,7 @@ const BlockView = memo(function BlockView({
           {mute && (
             <div className="text-[15px] leading-6 text-muted">Stopped</div>
           )}
-          {changes && typeof chat !== "string" && (
-            <ChangedLine chat={chat} block={b} />
-          )}
+          {changes && <ChangedLine block={b.id} files={changes} />}
           <div className="relative h-0">
             <div
               data-aside
@@ -662,7 +621,7 @@ const BlockView = memo(function BlockView({
         </div>
       );
     case "tool":
-      return <Approval chat={chat as string} block={b} />;
+      return <Approval chat={chat} block={b} />;
     case "thinking":
       return (
         <Thinking text={b.text ?? ""} from={b.time} until={until} live={live} />
@@ -759,29 +718,25 @@ function ReplyDetails({ block: b }: { block: Block }) {
 }
 
 // ChangedLine is the files a reply changed, as a quiet line like the calls
-// over it. It opens what changed in them beside the chat, and puts them back.
-function ChangedLine({ chat, block: b }: { chat: Summary; block: Block }) {
-  const { files, undone } = b.changes!;
+// over it. It opens what changed in them beside the chat.
+function ChangedLine({ block, files }: { block: string; files: Changed[] }) {
   const sum = (k: "added" | "removed") => files.reduce((n, f) => n + f[k], 0);
   const what =
     files.length === 1
       ? `${base(files[0].path)} ${{ new: "added", deleted: "deleted", "": "changed" }[files[0].state ?? ""]}`
       : filesChanged(files.length);
   return (
-    <div className="-ml-1.5 flex min-w-0 items-center gap-0.5 text-[15px] leading-6 text-muted">
+    <div className="-ml-1.5 flex min-w-0 items-center text-[15px] leading-6 text-muted">
       <button
         type="button"
         title={files.map((f) => f.path).join("\n")}
-        onClick={() => showPanel("changes", b.id)}
+        onClick={() => showPanel("changes", block)}
         className="flex min-w-0 items-center gap-2 rounded-[8px] px-1.5 py-0.5 text-left hover:bg-hover hover:text-ink"
       >
         <Icon name="changes" size={13} />
-        <span className="truncate">
-          {undone ? `${what}, then restored` : what}
-        </span>
-        {!undone && <Counts added={sum("added")} removed={sum("removed")} />}
+        <span className="truncate">{what}</span>
+        <Counts added={sum("added")} removed={sum("removed")} />
       </button>
-      <UndoButton chat={chat} block={b.id} undone={undone} />
     </div>
   );
 }

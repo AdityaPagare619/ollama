@@ -46,7 +46,7 @@ export type Block = {
   // files are what a user block's message came with.
   files?: Attached[];
   // changes are the files the reply an end block closes changed.
-  changes?: Changes;
+  changes?: Changed[];
   // stats are how the reply an end block closes went (ui.Stats), if the app
   // knew.
   stats?: Stats;
@@ -68,22 +68,16 @@ export type Stats = {
   total?: number;
 };
 
-// Changes are what a reply changed, or what the chat's folder has, which
-// in a Git repository (repo) is what changed since the last commit
-// (ui.Changes). undone says they were put back.
-export type Changes = { files: Changed[]; undone?: boolean; repo?: boolean };
-
+// Changed is a file that changed: by a reply, in the folder it worked in, or in a
+// Git repository, since the last commit (ui.Changed).
 export type Changed = {
+  folder?: string;
   path: string;
   added: number;
   removed: number;
   state?: "new" | "deleted";
   patch?: string;
 };
-
-// PutBack says how putting files back went: how many were, and the ones
-// left alone, as they've changed since.
-export type PutBack = { files: number; skipped?: string[] };
 
 // Queued is a message the model hasn't got to yet.
 export type Queued = { id: string; text: string; files?: Outgoing[] };
@@ -136,9 +130,6 @@ export type Summary = {
   worktree?: boolean;
   from?: string;
   gone?: boolean;
-  // edited is the block of the message last edited, while that can be
-  // undone.
-  edited?: string;
   // context is how full the model's window is, in tokens. Earlier messages
   // are summarized once it reaches limit.
   context?: { used: number; window: number; limit: number };

@@ -364,7 +364,7 @@ func TestChatRoundTrip(t *testing.T) {
 }
 
 // TestUnfinished checks a reply with nothing in it, or that stopped for want of
-// room, says so, and that asking for it again isn't an edit to undo.
+// room, says so.
 func TestUnfinished(t *testing.T) {
 	ts := httptest.NewServer(&model{})
 	defer ts.Close()
@@ -380,11 +380,8 @@ func TestUnfinished(t *testing.T) {
 	if b := snap.Blocks[1]; blockKinds(snap.Blocks) != "user error end" || b.Problem == nil || b.Problem.Title != "fake didn't answer" {
 		t.Fatalf("a reply with nothing in it is %+v", snap.Blocks)
 	}
-	handle[PutBack](t, s, "chat.edit", map[string]any{"id": id, "block": snap.Blocks[0].ID, "text": "stop short", "again": true})
+	handle[any](t, s, "chat.edit", map[string]any{"id": id, "block": snap.Blocks[0].ID, "text": "stop short"})
 	snap = waitDone(t, s, id)
-	if snap.Chat.Edited != "" {
-		t.Error("asked for again, a message counts as edited")
-	}
 	if b := snap.Blocks[len(snap.Blocks)-2]; b.Kind != "notice" || !strings.Contains(b.Text, "was cut off") {
 		t.Errorf("a reply that ran out of room ends with %+v", snap.Blocks)
 	}
@@ -579,7 +576,7 @@ func TestDelete(t *testing.T) {
 		t.Errorf("brought back, its blocks are %s", got)
 	}
 	s.history.flush()
-	if _, blocks, _, _, err := s.history.read(chat.ID); err != nil || blockKinds(blocks) != "user text end" {
+	if _, blocks, _, err := s.history.read(chat.ID); err != nil || blockKinds(blocks) != "user text end" {
 		t.Errorf("brought back, history has %s, %v", blockKinds(blocks), err)
 	}
 	data, _ := json.Marshal(id)

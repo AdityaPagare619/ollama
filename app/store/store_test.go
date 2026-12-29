@@ -394,9 +394,6 @@ func TestDeleteWipes(t *testing.T) {
 		if err := s.SetChat(chat, 0); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.SetChanges(id, []Change{{Path: "a", Before: []byte(id + "-before"), After: []byte(id + "-after")}}); err != nil {
-			t.Fatal(err)
-		}
 	}
 	if err := s.DeleteChat("gone"); err != nil {
 		t.Fatal(err)

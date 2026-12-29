@@ -17,12 +17,11 @@ import {
   showPanel,
   toggleEnvironment,
   togglePanel,
-  undoChanges,
   useStore,
   widen,
   type State,
 } from "./store";
-import type { Changed, Changes, Code, Summary } from "./types";
+import type { Changed, Code, Summary } from "./types";
 import { Highlight } from "./Highlight";
 import { folderName } from "./Pickers";
 import { Choice, CopyButton, Icon, drag, tilde } from "./ui";
@@ -282,7 +281,7 @@ export function Side() {
         {panel === "request" ? (
           <Request chat={chat.id} block={reply!} api={api} />
         ) : (
-          <Files chat={chat} />
+          <Files key={chat.id} chat={chat} />
         )}
       </div>
     </aside>
@@ -382,8 +381,13 @@ export const filesChanged = (n: number) =>
   `${n} ${n === 1 ? "file" : "files"} changed`;
 
 function Files({ chat }: { chat: Summary }) {
+  // A reply says what it changed. What the chat did is asked for.
   const reply = useStore((s) => s.reply);
-  const [changes, setChanges] = useState<Changes>();
+  const its = useStore(
+    (s) => s.open?.blocks.find((b) => b.id === reply)?.changes,
+  );
+  const [every, setEvery] = useState<Changed[]>();
+  const files = reply ? (its ?? []) : every;
   const [all, setAll] = useState(false);
   // Something other than the chat may change the folder, so it's looked at
   // again when the person comes back to the window.
@@ -400,22 +404,18 @@ function Files({ chat }: { chat: Summary }) {
     let gone = false;
     const wait = setTimeout(
       () =>
-        call<Changes>("chat.changes", {
-          id: chat.id,
-          ...(reply && { block: reply }),
-        })
-          .then((c) => !gone && setChanges(c))
+        call<Changed[]>("chat.changes", { id: chat.id })
+          .then((c) => !gone && setEvery(c))
           .catch(() => {}),
-      changes ? 200 : 0,
+      every ? 200 : 0,
     );
     return () => {
       gone = true;
       clearTimeout(wait);
     };
-  }, [chat, reply, looks]);
+  }, [chat, looks]);
 
-  if (!changes) return null;
-  const { files, undone } = changes;
+  if (!files) return null;
   if (!files.length) {
     return (
       <div className="flex flex-1 animate-fade flex-col items-center justify-center px-8 pb-24 text-center">
@@ -432,31 +432,23 @@ function Files({ chat }: { chat: Summary }) {
   const shown = all ? files : files.slice(0, 30);
   return (
     <>
-      {reply ? (
-        <div className="flex h-8 shrink-0 items-center gap-2 px-4 pb-1 text-[13px]">
-          <span className="font-medium">
-            {undone ? "Restored" : filesChanged(files.length)}
-          </span>
-          <Total files={files} />
-          <span className="flex-1" />
+      <div className="flex h-8 shrink-0 items-center gap-2 px-4 pb-1 text-[13px]">
+        <span className="font-medium">{filesChanged(files.length)}</span>
+        <Total files={files} />
+        {reply && (
           <button
             type="button"
             onClick={() => showPanel("changes")}
-            className="rounded-[7px] px-2 py-1 text-muted hover:bg-hover hover:text-ink"
+            className="ml-auto rounded-[7px] px-2 py-1 text-muted hover:bg-hover hover:text-ink"
           >
             Show all
           </button>
-        </div>
-      ) : (
-        <div className="flex h-8 shrink-0 items-center gap-2 px-4 pb-1 text-[13px]">
-          <span className="font-medium">{filesChanged(files.length)}</span>
-          <Total files={files} />
-        </div>
-      )}
+        )}
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-4 [&::-webkit-scrollbar]:w-0">
         {shown.map((f) => (
           <FileDiff
-            key={f.path}
+            key={`${f.folder}/${f.path}`}
             chat={chat}
             file={f}
             folded={files.length > 8}
@@ -481,29 +473,6 @@ function Total({ files }: { files: Changed[] }) {
   if (files.length < 2) return null;
   const sum = (k: "added" | "removed") => files.reduce((n, f) => n + f[k], 0);
   return <Counts added={sum("added")} removed={sum("removed")} />;
-}
-
-// UndoButton puts back the files a reply changed, or changes them again.
-export function UndoButton({
-  chat,
-  block,
-  undone,
-}: {
-  chat: Summary;
-  block: string;
-  undone?: boolean;
-}) {
-  const busy = chat.status === "working" || chat.status === "waiting";
-  return (
-    <button
-      type="button"
-      disabled={busy}
-      onClick={() => undoChanges(chat.id, block, !!undone)}
-      className="shrink-0 rounded-[8px] px-1.5 py-0.5 hover:enabled:bg-hover hover:enabled:text-ink"
-    >
-      {undone ? "Redo" : "Undo"}
-    </button>
-  );
 }
 
 // Counts are how many lines were added and removed.

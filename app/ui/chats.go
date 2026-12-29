@@ -19,7 +19,6 @@ import (
 	"github.com/ollama/ollama/agent"
 	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/app/catalog"
-	"github.com/ollama/ollama/app/store"
 )
 
 // Block is one part of a transcript. Kind is one of:
@@ -58,7 +57,7 @@ type Block struct {
 	// if it can only be allowed once.
 	Always string `json:"always,omitempty"`
 	// Changes are the files the reply an end block closes changed.
-	Changes *Changes `json:"changes,omitempty"`
+	Changes []Changed `json:"changes,omitempty"`
 	// Away says a command went on in the background.
 	Away bool `json:"away,omitempty"`
 	// told says the model was told where a user block's files are, and missed
@@ -123,9 +122,6 @@ type Summary struct {
 	Worktree bool   `json:"worktree,omitempty"`
 	From     string `json:"from,omitempty"`
 	Gone     bool   `json:"gone,omitempty"`
-	// Edited is the block of the message last edited, while that can be
-	// undone.
-	Edited string `json:"edited,omitempty"`
 	// Downloading says its model is downloading, to answer.
 	Downloading bool `json:"downloading,omitempty"`
 	// Naming says the title is the first message's for now: its model
@@ -239,8 +235,6 @@ type view struct {
 	// that it has, and naming that its title is its first message's until the
 	// model has had a look.
 	auto, titled, naming bool
-	// unsaved says the files it changed aren't kept as they are yet.
-	unsaved bool
 	// repo says its folder is in a Git repository, where uncommitted files
 	// have changed since the last commit, and looking that it's about to
 	// look again.
@@ -283,13 +277,8 @@ func (cs *chats) finish(v *view) {
 	if n := len(v.blocks); n > 0 && v.blocks[n-1].Kind == "end" {
 		return
 	}
-	end := Block{Kind: "end", Model: v.info.Model, Local: !catalog.IsCloud(v.info.Model), Stats: v.stats}
+	cs.add(v, Block{Kind: "end", Model: v.info.Model, Local: !catalog.IsCloud(v.info.Model), Stats: v.stats, Changes: v.settled()})
 	v.stats = nil
-	if n := len(v.said); n > 0 {
-		v.said[n-1].settle()
-		end.Changes = v.said[n-1].shown()
-	}
-	cs.add(v, end)
 }
 
 // end closes a turn, and notes how it went for the list: the start of
@@ -337,9 +326,9 @@ func (cs *chats) notify(v *view, body string) {
 	go cs.tell(n)
 }
 
-// load shows a chat from history, with its blocks, what the model sees of
-// it, and the files it changed, unless it's here already.
-func (cs *chats) load(c chat, blocks []Block, messages []api.Message, changes []store.Change) {
+// load shows a chat from history, with its blocks and what the model sees of
+// it, unless it's here already.
+func (cs *chats) load(c chat, blocks []Block, messages []api.Message) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	if cs.views[c.ID] != nil {
@@ -347,11 +336,14 @@ func (cs *chats) load(c chat, blocks []Block, messages []api.Message, changes []
 	}
 	v := &view{info: c, blocks: blocks, next: len(blocks), calls: make(map[string]string)}
 	for i := range v.blocks {
-		v.blocks[i].ID = "b" + strconv.Itoa(i+1)
+		b := &v.blocks[i]
+		b.ID = "b" + strconv.Itoa(i+1)
+		if b.Kind == "user" {
+			v.said = append(v.said, &said{block: b.ID})
+		}
 	}
 	v.messages = messages
 	_, v.from = madeFrom(c.Folder)
-	v.listen(changes)
 	cs.views[c.ID] = v
 	cs.look(v)
 }
@@ -368,30 +360,16 @@ func (cs *chats) snapshot(id string) (Snapshot, bool) {
 	return Snapshot{Transcript: v.transcript(), Seq: cs.events.Seq()}, true
 }
 
-// kept returns what history keeps of a chat: its title, when it began, its
-// blocks, and the files it changed, or nil if those are kept already. Chats with
-// nothing said yet aren't kept.
-func (cs *chats) kept(id string) (chat, []Block, []store.Change, bool) {
+// kept returns what history keeps of a chat: its title, when it began, and its
+// blocks. Chats with nothing said yet aren't kept.
+func (cs *chats) kept(id string) (chat, []Block, bool) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	v := cs.views[id]
 	if v == nil || v.incognito || !slices.ContainsFunc(v.blocks, func(b Block) bool { return b.Kind == "user" }) {
-		return chat{}, nil, nil, false
+		return chat{}, nil, false
 	}
-	var changes []store.Change
-	if v.unsaved {
-		changes, v.unsaved = v.keptChanges(), false
-	}
-	return v.info, slices.Clone(v.blocks), changes, true
-}
-
-// unkept says the files a chat changed couldn't be kept.
-func (cs *chats) unkept(id string) {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	if v := cs.views[id]; v != nil {
-		v.unsaved = true
-	}
+	return v.info, slices.Clone(v.blocks), true
 }
 
 // open lists the chats open here, without incognito chats.
@@ -595,16 +573,13 @@ func (v *view) summary() Summary {
 	s := Summary{
 		ID: c.ID, Title: title(c), Folder: c.Folder, Model: c.Model,
 		Local: c.Model != "" && !catalog.IsCloud(c.Model), Status: c.Status, Note: v.note, Actions: actions,
-		Started: c.Created, Updated: c.Updated, Incognito: v.incognito, Changed: v.since(0),
+		Started: c.Created, Updated: c.Updated, Incognito: v.incognito, Changed: v.filesChanged(),
 		Pinned: c.Pinned, Archived: c.Archived,
 	}
 	if v.repo {
 		s.Changed = v.uncommitted
 	}
 	s.Branch, s.Gone, s.Worktree, s.From = v.branch, v.gone, v.worktree, v.from
-	if v.past != nil {
-		s.Edited = v.past.block
-	}
 	s.Naming = v.naming
 	s.Downloading = v.turn != nil && v.turn.downloading
 	if v.used > 0 && v.window > 0 {

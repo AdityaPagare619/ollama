@@ -202,7 +202,7 @@ func uncommitted(ctx context.Context, folder string, patches bool) ([]Changed, i
 		f := Changed{Path: path, State: "new", Patch: "This file is too big, or isn't text."}
 		c := &change{folder: folder, path: filepath.FromSlash(path)}
 		if c.read(&c.after) == nil {
-			f.Patch, f.Added, _ = diff(path, nil, c.after)
+			f.Patch, f.Added, _ = diff(nil, c.after)
 		}
 		files = append(files, f)
 	}

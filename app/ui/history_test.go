@@ -40,13 +40,13 @@ func TestHistoryKeepsBlocks(t *testing.T) {
 		{Kind: "error", Text: "Sign in to use GLM 5.3.", Time: at, Problem: &Problem{Kind: "signin", Notice: catalog.Notice{Title: "Sign in to use GLM 5.3", Link: "Sign in"}}},
 		{Kind: "end", Model: "glm-5.3:cloud", Time: at},
 		{Kind: "user", Text: "and this", Files: []Attached{{Name: "a.pdf", Path: filepath.Join(t.TempDir(), "a.pdf"), text: "buy milk"}}, Time: at},
-		{Kind: "end", Model: "glm-5.3:cloud", Time: at},
+		{Kind: "end", Model: "glm-5.3:cloud", Time: at, Stats: &Stats{Requests: 2}, Changes: []Changed{{Folder: "/work", Path: "a.txt", Added: 1, State: "new", Patch: "@@ -0,0 +1 @@\n+hi\n"}}},
 	}
 	c := chat{ID: "c1", Title: "The cart", Folder: "/work", Created: time.UnixMilli(at)}
 	if err := st.SetChat(toChat(c, blocks), 0); err != nil {
 		t.Fatal(err)
 	}
-	got, back, said, _, err := h.read("c1")
+	got, back, said, err := h.read("c1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestHistorySettlesSteps(t *testing.T) {
 	if err := st.SetChat(toChat(chat{ID: "c1", Created: time.Now()}, blocks), 0); err != nil {
 		t.Fatal(err)
 	}
-	_, back, said, _, err := newHistory(st).read("c1")
+	_, back, said, err := newHistory(st).read("c1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestHistoryReadsOldChats(t *testing.T) {
 	if err := st.SetChat(old, 0); err != nil {
 		t.Fatal(err)
 	}
-	_, blocks, said, _, err := newHistory(st).read("old")
+	_, blocks, said, err := newHistory(st).read("old")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestHistoryReadsBrowsing(t *testing.T) {
 	}}, 0); err != nil {
 		t.Fatal(err)
 	}
-	_, blocks, _, _, err := newHistory(st).read("old")
+	_, blocks, _, err := newHistory(st).read("old")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestHistoryNamesOldChats(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newHistory(st)
-	c, _, _, _, err := h.read("old")
+	c, _, _, err := h.read("old")
 	if err != nil {
 		t.Fatal(err)
 	}

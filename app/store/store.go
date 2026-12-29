@@ -84,20 +84,6 @@ type Found struct {
 	Text string `json:"text"`
 }
 
-// Change is a file one of a chat's replies changed, as it was before and
-// after. Before or After is nil if the file wasn't there.
-type Change struct {
-	// Turn is which of the person's messages the reply is to, from 0.
-	Turn int
-	// Path is the file's, in Folder.
-	Folder, Path  string
-	Before, After []byte
-	// Mode is the file's permissions.
-	Mode uint32
-	// Undone says the file was put back as it was before.
-	Undone bool
-}
-
 type Settings struct {
 	// Expose is a boolean that indicates if the ollama server should
 	// be exposed to the network
@@ -473,23 +459,6 @@ func (s *Store) SearchChats(text string) ([]Found, error) {
 		return nil, err
 	}
 	return s.db.searchChats(text)
-}
-
-// Changes returns the files a chat's replies changed, in order.
-func (s *Store) Changes(id string) ([]Change, error) {
-	if err := s.ensureDB(); err != nil {
-		return nil, err
-	}
-	return s.db.getChanges(id)
-}
-
-// SetChanges keeps the files a chat's replies changed, in place of what was
-// kept before. The chat must be kept first.
-func (s *Store) SetChanges(id string, changes []Change) error {
-	if err := s.ensureDB(); err != nil {
-		return err
-	}
-	return s.db.setChanges(id, changes)
 }
 
 func (s *Store) DeleteChat(id string) error {

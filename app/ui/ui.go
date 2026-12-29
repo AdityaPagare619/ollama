@@ -167,13 +167,7 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 		Block string `json:"block"`
 		Allow bool   `json:"allow"`
 		// Item is a message the model hasn't got to yet.
-		Item string `json:"item"`
-		// Restore puts back the files changed since an edited message, and
-		// Redo changes files again that were put back.
-		Restore bool `json:"restore"`
-		Redo    bool `json:"redo"`
-		// Again sends a message as it was, to have it answered again.
-		Again  bool   `json:"again"`
+		Item   string `json:"item"`
 		Folder string `json:"folder"`
 		Path   string `json:"path"`
 		// Pinned and Archived mark a chat.
@@ -236,11 +230,7 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 	case "chat.unqueue":
 		return s.chats.takeBack(a.ID, a.Item), nil
 	case "chat.edit":
-		return s.edit(ctx, a.ID, a.Block, a.Text, a.Restore, a.Again)
-	case "chat.unedit":
-		return nil, s.chats.unedit(ctx, a.ID)
-	case "chat.since":
-		return s.chats.since(a.ID, a.Block), nil
+		return nil, s.edit(ctx, a.ID, a.Block, a.Text)
 	case "chat.compact":
 		if _, err := s.open(a.ID); err != nil {
 			return nil, err
@@ -253,7 +243,7 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 	case "files.find":
 		return findFiles(ctx, s.folderOf(a.ID), a.Text), nil
 	case "chat.changes":
-		return s.chats.changesIn(ctx, a.ID, a.Block)
+		return s.chats.changesIn(ctx, a.ID)
 	case "command.stop", "command.background":
 		return nil, s.chats.command(a.ID, a.Block, op == "command.stop")
 	case "chat.skipWeb":
@@ -262,8 +252,6 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 	case "chat.look":
 		s.chats.lookAt(a.ID)
 		return nil, nil
-	case "chat.undo":
-		return s.chats.undo(a.ID, a.Block, a.Redo)
 	case "chat.folder":
 		return nil, s.setFolder(a.ID, a.Folder)
 	case "chat.worktree":
@@ -504,11 +492,11 @@ func (s *Server) open(id string) (Snapshot, error) {
 	if snap, ok := s.chats.snapshot(id); ok {
 		return snap, nil
 	}
-	c, blocks, messages, changes, err := s.history.read(id)
+	c, blocks, messages, err := s.history.read(id)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	s.chats.load(c, blocks, messages, changes)
+	s.chats.load(c, blocks, messages)
 	snap, ok := s.chats.snapshot(id)
 	if !ok {
 		return Snapshot{}, fmt.Errorf("no chat %q", id)
@@ -600,21 +588,21 @@ func (s *Server) folderOf(id string) string {
 
 // edit changes a message, with the files it came with, and has the chat
 // carry on from there.
-func (s *Server) edit(ctx context.Context, id, block, text string, restore, again bool) (PutBack, error) {
+func (s *Server) edit(ctx context.Context, id, block, text string) error {
 	p := s.prefs(ctx)
 	if _, err := s.open(id); err != nil {
-		return PutBack{}, err
+		return err
 	}
 	files, err := s.chats.sentFiles(id, block)
 	if err != nil {
-		return PutBack{}, err
+		return err
 	}
 	m := withFiles(files)
 	m.text = text
 	if p.Agent {
 		m.skill = skillIn(s.folderOf(id), text)
 	}
-	return s.chats.edit(ctx, id, block, m, p, restore, again)
+	return s.chats.edit(ctx, id, block, m, p)
 }
 
 // State is what the page needs besides the chats: who the person is, the

@@ -69,7 +69,7 @@ func TestWorktree(t *testing.T) {
 		t.Errorf("a.txt = %q, not as it was committed", b)
 	}
 	for _, when := range []string{"before", "after"} {
-		files := handle[Changes](t, s, "chat.changes", map[string]string{"id": c.ID}).Files
+		files := handle[[]Changed](t, s, "chat.changes", map[string]string{"id": c.ID})
 		if len(files) != 1 || files[0].Path != "fix.txt" {
 			t.Errorf("%s it's committed, changes = %+v", when, files)
 		}

@@ -31,7 +31,7 @@ import (
 //   - tool: an assistant message with one tool call, whose result holds the
 //     call's state, output and patch
 //   - error, notice and end: messages with those roles, an end's result
-//     holding its stats
+//     holding its stats and what the reply changed
 //
 // Chats from before have assistant messages with tool calls, followed by
 // tool messages with what each call returned.
@@ -74,26 +74,21 @@ func (h *history) flush() {
 	h.saving.Lock()
 	defer h.saving.Unlock()
 	for id := range ids {
-		c, blocks, changes, ok := h.chats.kept(id)
+		c, blocks, ok := h.chats.kept(id)
 		if !ok {
 			continue
 		}
 		chat := toChat(c, blocks)
 		err := h.store.SetChat(chat, alike(h.saved[id], chat.Messages))
 		delete(h.saved, id)
-		if err == nil && c.Status == "working" {
-			h.saved[id] = chat.Messages
-		}
-		if err == nil && changes != nil {
-			err = h.store.SetChanges(id, changes)
-		}
 		if err != nil {
 			slog.Warn("couldn't save a chat", "chat", id, "error", err)
 			// It goes with the next save, or as the app quits.
-			h.chats.unkept(id)
 			h.mu.Lock()
 			h.pending[id] = true
 			h.mu.Unlock()
+		} else if c.Status == "working" {
+			h.saved[id] = chat.Messages
 		}
 	}
 }
@@ -129,16 +124,11 @@ func (h *history) list() []Summary {
 	return list
 }
 
-// read returns a kept chat, its blocks, what the model sees of it, and the
-// files it changed.
-func (h *history) read(id string) (chat, []Block, []api.Message, []store.Change, error) {
+// read returns a kept chat, its blocks, and what the model sees of it.
+func (h *history) read(id string) (chat, []Block, []api.Message, error) {
 	c, err := h.store.Chat(id)
 	if err != nil {
-		return chat{}, nil, nil, nil, err
-	}
-	changes, err := h.store.Changes(id)
-	if err != nil {
-		slog.Warn("couldn't read the files a chat changed", "chat", id, "error", err)
+		return chat{}, nil, nil, err
 	}
 	info := chat{ID: c.ID, Title: c.Title, Folder: c.Folder, Created: c.CreatedAt, Updated: c.CreatedAt, Pinned: c.Pinned, Archived: c.Archived}
 	if len(c.Messages) > 0 {
@@ -152,7 +142,7 @@ func (h *history) read(id string) (chat, []Block, []api.Message, []store.Change,
 			info.Updated = m.UpdatedAt
 		}
 	}
-	return info, toBlocks(c.Messages, visited(c)), earlier(c.Messages), changes, nil
+	return info, toBlocks(c.Messages, visited(c)), earlier(c.Messages), nil
 }
 
 // remove deletes a kept chat, after any save under way. If it's brought back,
@@ -174,6 +164,12 @@ type toolResult struct {
 	Patch  string `json:"patch,omitempty"`
 	// Kept is Block.kept.
 	Kept *int `json:"kept,omitempty"`
+}
+
+// ending is what an end keeps of its reply.
+type ending struct {
+	*Stats
+	Changes []Changed `json:"changes,omitempty"`
 }
 
 // sending is what a message keeps of how it went to the model: whether it was
@@ -244,8 +240,8 @@ func toChat(c chat, blocks []Block) store.Chat {
 		case "notice":
 			m.ToolResult = raw(toolResult{State: b.State, Output: b.Output, Kept: b.kept})
 		case "end":
-			if b.Stats != nil {
-				m.ToolResult = raw(b.Stats)
+			if b.Stats != nil || len(b.Changes) > 0 {
+				m.ToolResult = raw(ending{b.Stats, b.Changes})
 			}
 		}
 		chat.Messages = append(chat.Messages, m)
@@ -368,7 +364,9 @@ func toBlocks(messages []store.Message, web pages) []Block {
 		case "end":
 			b := Block{Kind: "end", Model: m.Model, Local: m.Model != "" && !catalog.IsCloud(m.Model)}
 			if m.ToolResult != nil {
-				json.Unmarshal(*m.ToolResult, &b.Stats)
+				var e ending
+				json.Unmarshal(*m.ToolResult, &e)
+				b.Stats, b.Changes = e.Stats, e.Changes
 			}
 			add(b, at)
 		}

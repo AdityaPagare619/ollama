@@ -6,9 +6,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 
 	"github.com/ollama/ollama/agent"
 )
@@ -62,88 +63,79 @@ func TestAsk(t *testing.T) {
 	}
 }
 
-// TestUndo checks a reply says which files it changed, that they can be put
-// back and changed again, that a file changed since is left alone, and that
-// all of it still works once the app has quit.
-func TestUndo(t *testing.T) {
-	fake := &model{}
-	ts := httptest.NewServer(fake)
+// TestChanges checks a reply says which files it changed and how, that the chat
+// has what all of its replies did, and that it's all there once the app has quit.
+func TestChanges(t *testing.T) {
+	ts := httptest.NewServer(&model{})
 	defer ts.Close()
 	t.Setenv("OLLAMA_HOST", ts.URL)
 	db := filepath.Join(t.TempDir(), "db.sqlite")
 	s := newServer(t, db)
+	defer func() { s.Close() }()
 	dir := inFolder(t)
-	old, made := filepath.Join(dir, "old.txt"), filepath.Join(dir, "new", "made.txt")
-	if err := os.WriteFile(old, []byte("one\ntwo\n"), 0o640); err != nil {
-		t.Fatal(err)
-	}
+	put(t, filepath.Join(dir, "old.txt"), "one\ntwo\n")
 
 	chat := handle[Summary](t, s, "chat.new", nil)
-	snap := write(t, s, chat.ID, "old.txt", "one\nthree\nfour\n")
-	first := snap.Blocks[len(snap.Blocks)-1]
-	if c := first.Changes; c == nil || len(c.Files) != 1 || c.Files[0].Path != "old.txt" || c.Files[0].Added != 2 || c.Files[0].Removed != 1 {
-		t.Fatalf("changes = %+v", first.Changes)
+	id := map[string]string{"id": chat.ID}
+	var replies []Changed
+	for _, w := range [][2]string{{"old.txt", "one\nthree\nfour\n"}, {"new/made.txt", "hi"}, {"old.txt", "one\nthree\nfive\n"}, {"old.txt", "one\nthree\nfive\n"}} {
+		snap := write(t, s, chat.ID, w[0], w[1])
+		replies = append(replies, snap.Blocks[len(snap.Blocks)-1].Changes...)
 	}
-	snap = write(t, s, chat.ID, "new/made.txt", "hi")
-	second := snap.Blocks[len(snap.Blocks)-1]
-	if c := second.Changes; c == nil || len(c.Files) != 1 || c.Files[0].State != "new" {
-		t.Fatalf("changes = %+v", second.Changes)
+	want := []Changed{
+		{Folder: dir, Path: "old.txt", Added: 2, Removed: 1, Patch: "@@ -1,2 +1,3 @@\n one\n-two\n+three\n+four\n"},
+		{Folder: dir, Path: "new/made.txt", Added: 1, State: "new", Patch: "@@ -0,0 +1 @@\n+hi\n"},
+		// The last reply wrote it as it was, which changed nothing.
+		{Folder: dir, Path: "old.txt", Added: 1, Removed: 1, Patch: "@@ -1,3 +1,3 @@\n one\n three\n-four\n+five\n"},
 	}
-	all := handle[Changes](t, s, "chat.changes", map[string]string{"id": chat.ID})
-	if len(all.Files) != 2 || !strings.Contains(all.Files[0].Patch, "-two\n+three\n+four") || snap.Chat.Changed != 2 {
-		t.Errorf("every change = %+v, changed %d", all, snap.Chat.Changed)
+	if diff := cmp.Diff(want, replies); diff != "" {
+		t.Errorf("the replies' changes (-want +got):\n%s", diff)
 	}
-
-	// The app quits, and opens again.
-	s.Close()
-	s = newServer(t, db)
-	defer s.Close()
-	snap = handle[Snapshot](t, s, "chat.open", map[string]string{"id": chat.ID})
-	if snap.Chat.Folder != dir {
-		t.Errorf("the chat's folder = %q, want %q", snap.Chat.Folder, dir)
-	}
-	first, second = snap.Blocks[3], snap.Blocks[7]
-	undo := func(b Block, redo bool) PutBack {
-		return handle[PutBack](t, s, "chat.undo", map[string]any{"id": chat.ID, "block": b.ID, "redo": redo})
-	}
-	if r := undo(second, false); r.Files != 1 || content(t, made) != "(none)" {
-		t.Errorf("undoing a new file: %+v, the file is %q", r, content(t, made))
-	}
-	if r := undo(second, true); r.Files != 1 || content(t, made) != "hi" {
-		t.Errorf("redoing a new file: %+v, the file is %q", r, content(t, made))
-	}
-	if r := undo(first, false); r.Files != 1 || content(t, old) != "one\ntwo\n" {
-		t.Errorf("undoing an edit: %+v, the file is %q", r, content(t, old))
-	}
-	// Windows has no such permissions.
-	if info, err := os.Stat(old); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o640 {
-		t.Errorf("undoing changed the file's permissions: %v, %v", info.Mode(), err)
-	}
-	snap = handle[Snapshot](t, s, "chat.open", map[string]string{"id": chat.ID})
-	if !snap.Blocks[3].Changes.Undone || snap.Chat.Changed != 1 {
-		t.Errorf("after undoing, changes = %+v, changed %d", snap.Blocks[3].Changes, snap.Chat.Changed)
-	}
-
-	// The model hears about it.
-	settings, _ := s.Store.Settings()
-	settings.SelectedModel = "fake"
-	s.Store.SetSettings(settings)
-	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "hello"})
-	waitDone(t, s, chat.ID)
-	if req := fake.last(); !strings.Contains(req, "The user undid your changes to old.txt.") {
-		t.Errorf("the model didn't hear about the undo: %s", req)
-	}
-
-	// A file changed since is the person's.
-	os.WriteFile(made, []byte("mine"), 0o600)
-	if r := undo(second, false); r.Files != 0 || len(r.Skipped) != 1 || content(t, made) != "mine" {
-		t.Errorf("undoing a file changed since: %+v, the file is %q", r, content(t, made))
+	all := []Changed{{Folder: dir, Path: "old.txt", Added: 3, Removed: 2, Patch: want[0].Patch + want[2].Patch}, want[1]}
+	for _, when := range []string{"at first", "after starting again"} {
+		if diff := cmp.Diff(all, handle[[]Changed](t, s, "chat.changes", id)); diff != "" {
+			t.Errorf("%s, the chat's changes (-want +got):\n%s", when, diff)
+		}
+		snap := handle[Snapshot](t, s, "chat.open", id)
+		if snap.Chat.Changed != 2 || len(snap.Blocks[3].Changes) != 1 || snap.Blocks[3].Changes[0] != want[0] {
+			t.Errorf("%s, %d files changed, the first reply %+v", when, snap.Chat.Changed, snap.Blocks[3].Changes)
+		}
+		s.Close()
+		s = newServer(t, db)
+		handle[Snapshot](t, s, "chat.open", id)
 	}
 }
 
-// TestEdit checks an edited message carries on from where it was, without
-// what came after, with the files changed since put back, and that undoing
-// the edit brings it all back.
+// TestTogether checks what several replies did to a file is told once.
+func TestTogether(t *testing.T) {
+	f := func(state, patch string) Changed {
+		return Changed{Folder: "/a", Path: "f", State: state, Added: 1, Patch: patch}
+	}
+	for _, tt := range []struct {
+		name    string
+		replies []Changed
+		want    []Changed
+	}{
+		{"edited twice", []Changed{f("", "@@1"), f("", "@@2")}, []Changed{{Folder: "/a", Path: "f", Added: 2, Patch: "@@1@@2"}}},
+		{"made, then edited", []Changed{f("new", ""), f("", "@@2")}, []Changed{{Folder: "/a", Path: "f", State: "new", Added: 2, Patch: "@@2"}}},
+		{"made, then deleted", []Changed{f("new", "@@1"), f("deleted", "@@2")}, []Changed{}},
+		{"deleted, then made", []Changed{f("deleted", "@@1"), f("new", "@@2")}, []Changed{{Folder: "/a", Path: "f", Added: 2, Patch: "@@1@@2"}}},
+		{"edited, then deleted", []Changed{f("", "@@1"), f("deleted", "@@2")}, []Changed{{Folder: "/a", Path: "f", State: "deleted", Added: 2, Patch: "@@1@@2"}}},
+		{"isn't text", []Changed{f("", "@@1"), f("", "It isn't text.")}, []Changed{{Folder: "/a", Path: "f", Added: 2, Patch: "It isn't text."}}},
+		{"another folder's", []Changed{f("", "@@1"), {Folder: "/b", Path: "f"}}, []Changed{f("", "@@1"), {Folder: "/b", Path: "f"}}},
+	} {
+		v := &view{}
+		for _, c := range tt.replies {
+			v.blocks = append(v.blocks, Block{Kind: "end", Changes: []Changed{c}})
+		}
+		if diff := cmp.Diff(tt.want, v.together()); diff != "" {
+			t.Errorf("%s (-want +got):\n%s", tt.name, diff)
+		}
+	}
+}
+
+// TestEdit checks an edited message carries on from where it was, without what
+// came after, and that the files changed since stay as they are.
 func TestEdit(t *testing.T) {
 	fake := &model{}
 	ts := httptest.NewServer(fake)
@@ -159,37 +151,16 @@ func TestEdit(t *testing.T) {
 	write(t, s, chat.ID, "a.txt", "1")
 	before := write(t, s, chat.ID, "a.txt", "2")
 
-	message := before.Blocks[3]
-	if n := handle[int](t, s, "chat.since", map[string]string{"id": chat.ID, "block": message.ID}); n != 1 {
-		t.Errorf("files changed since = %d, want 1", n)
-	}
-	r := handle[PutBack](t, s, "chat.edit", map[string]any{"id": chat.ID, "block": message.ID, "text": "never mind", "restore": true})
-	if r.Files != 1 || content(t, file) != "(none)" {
-		t.Errorf("put back %+v, the file is %q", r, content(t, file))
-	}
+	handle[any](t, s, "chat.edit", map[string]any{"id": chat.ID, "block": before.Blocks[3].ID, "text": "never mind"})
 	snap := waitDone(t, s, chat.ID)
 	if got := blockKinds(snap.Blocks); got != "user text end user text end" || snap.Blocks[3].Text != "never mind" {
 		t.Errorf("blocks = %s: %+v", got, snap.Blocks)
 	}
-	if snap.Chat.Edited != snap.Blocks[3].ID || snap.Chat.Changed != 0 {
-		t.Errorf("chat = %+v", snap.Chat)
+	if got := content(t, file); got != "2" {
+		t.Errorf("the file is %q", got)
 	}
 	if req := fake.last(); !strings.Contains(req, "my name is Sam") || strings.Contains(req, "write a.txt") {
 		t.Errorf("the model heard %s", req)
-	}
-
-	handle[any](t, s, "chat.unedit", map[string]string{"id": chat.ID})
-	snap = handle[Snapshot](t, s, "chat.open", map[string]string{"id": chat.ID})
-	if got, want := blockKinds(snap.Blocks), blockKinds(before.Blocks); got != want || snap.Chat.Edited != "" {
-		t.Errorf("undone, blocks = %s, want %s", got, want)
-	}
-	if content(t, file) != "2" || snap.Chat.Changed != 1 {
-		t.Errorf("undone, the file is %q, changed %d", content(t, file), snap.Chat.Changed)
-	}
-	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "hello"})
-	waitDone(t, s, chat.ID)
-	if req := fake.last(); !strings.Contains(req, "write a.txt 2") || strings.Contains(req, "never mind") {
-		t.Errorf("undone, the model heard %s", req)
 	}
 }
 
@@ -252,20 +223,6 @@ func TestQueue(t *testing.T) {
 	}
 	if req := fake.last(); !strings.Contains(req, "finished") || !strings.Contains(req, "and this") || strings.Contains(req, "not this") {
 		t.Errorf("the model heard %s", req)
-	}
-
-	// Changing a message and then adding one leaves nothing to undo: the
-	// added one would go too.
-	first := snap.Blocks[0].ID
-	handle[any](t, s, "chat.edit", map[string]any{"id": chat.ID, "block": first, "text": "run it"})
-	b = waitFor(t, s, chat.ID, func(b Block) bool { return b.Kind == "tool" && b.State == "waiting" })
-	if sum, _ := s.chats.summary(chat.ID); sum.Edited == "" {
-		t.Error("the edit can't be undone")
-	}
-	handle[any](t, s, "chat.approve", map[string]any{"id": chat.ID, "block": b.ID, "allow": true})
-	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "added"})
-	if snap = waitDone(t, s, chat.ID); snap.Chat.Edited != "" {
-		t.Error("undoing the edit would lose the message added after it")
 	}
 
 	// Stopping gives back what the model hadn't got to.

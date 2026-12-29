@@ -13,9 +13,9 @@ import (
 )
 
 // currentSchemaVersion defines the current database schema version. Versions
-// 20 to 22 were only in test builds.
+// 20 to 23 were only in test builds.
 // Increment this when making schema changes that require migrations.
-const currentSchemaVersion = 23
+const currentSchemaVersion = 24
 
 // database wraps the SQLite connection.
 // SQLite handles its own locking for concurrent access:
@@ -154,7 +154,7 @@ func (db *database) init() error {
 	CREATE INDEX IF NOT EXISTS idx_attachments_message_id ON attachments(message_id);
 	`, currentSchemaVersion)
 
-	_, err := db.conn.Exec(schema + fileChangesTable)
+	_, err := db.conn.Exec(schema)
 	if err != nil {
 		return err
 	}
@@ -172,24 +172,6 @@ func (db *database) init() error {
 
 	return nil
 }
-
-// fileChangesTable has the files replies changed, to undo and redo. turn is which
-// of the person's messages the reply is to, from 0. before and after are what was
-// in the file, or NULL if there wasn't one.
-const fileChangesTable = `
-	CREATE TABLE IF NOT EXISTS file_changes (
-		chat_id TEXT NOT NULL,
-		turn INTEGER NOT NULL,
-		folder TEXT NOT NULL,
-		path TEXT NOT NULL,
-		before BLOB,
-		after BLOB,
-		mode INTEGER NOT NULL DEFAULT 0,
-		undone BOOLEAN NOT NULL DEFAULT 0,
-		PRIMARY KEY (chat_id, turn, folder, path),
-		FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
-	);
-`
 
 // migrate handles database schema migrations
 func (db *database) migrate() error {
@@ -309,11 +291,11 @@ func (db *database) migrate() error {
 				return fmt.Errorf("migrate v18 to v19: %w", err)
 			}
 			version = 19
-		case 19, 20, 21, 22:
-			if err := db.migrateV19ToV23(); err != nil {
-				return fmt.Errorf("migrate v19 to v23: %w", err)
+		case 19, 20, 21, 22, 23:
+			if err := db.migrateV19ToV24(); err != nil {
+				return fmt.Errorf("migrate v19 to v24: %w", err)
 			}
-			version = 23
+			version = 24
 		default:
 			// If we have a version we don't recognize, just set it to current
 			// This might happen during development
@@ -625,10 +607,10 @@ func (db *database) migrateV18ToV19() error {
 	return err
 }
 
-// migrateV19ToV23 adds the chat app's settings, the folder a chat works in,
-// whether it's pinned or archived, and the files its replies changed. It drops
-// the cached account, which is no longer used.
-func (db *database) migrateV19ToV23() error {
+// migrateV19ToV24 adds the chat app's settings, the folder a chat works in, and
+// whether it's pinned or archived. It drops the cached account, which is no longer
+// used, and the copies of changed files that test builds kept.
+func (db *database) migrateV19ToV24() error {
 	for _, column := range []string{
 		`settings ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'ask'`,
 		`settings ADD COLUMN appearance TEXT NOT NULL DEFAULT ''`,
@@ -641,7 +623,7 @@ func (db *database) migrateV19ToV23() error {
 			return fmt.Errorf("alter table %s: %w", column, err)
 		}
 	}
-	_, err := db.conn.Exec(fileChangesTable + `DROP TABLE IF EXISTS users; UPDATE settings SET schema_version = 23`)
+	_, err := db.conn.Exec(`DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS file_changes; UPDATE settings SET schema_version = 24`)
 	return err
 }
 
@@ -913,56 +895,6 @@ func (db *database) deleteChat(id string) error {
 	_, _ = db.conn.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
 
 	return nil
-}
-
-// setChanges keeps the files a chat's replies changed, in place of what was
-// kept before.
-func (db *database) setChanges(chatID string, changes []Change) error {
-	tx, err := db.conn.Begin()
-	if err != nil {
-		return fmt.Errorf("begin transaction: %w", err)
-	}
-	defer tx.Rollback()
-	if _, err := tx.Exec("DELETE FROM file_changes WHERE chat_id = ?", chatID); err != nil {
-		return fmt.Errorf("delete changes: %w", err)
-	}
-	for _, c := range changes {
-		if _, err := tx.Exec(`
-			INSERT INTO file_changes (chat_id, turn, folder, path, before, after, mode, undone)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		`, chatID, c.Turn, c.Folder, c.Path, c.Before, c.After, c.Mode, c.Undone); err != nil {
-			return fmt.Errorf("save change: %w", err)
-		}
-	}
-	return tx.Commit()
-}
-
-func (db *database) getChanges(chatID string) ([]Change, error) {
-	rows, err := db.conn.Query(`
-		SELECT turn, folder, path, before, before IS NOT NULL, after, after IS NOT NULL, mode, undone
-		FROM file_changes WHERE chat_id = ? ORDER BY turn, rowid
-	`, chatID)
-	if err != nil {
-		return nil, fmt.Errorf("query changes: %w", err)
-	}
-	defer rows.Close()
-	var changes []Change
-	for rows.Next() {
-		var c Change
-		var before, after bool
-		if err := rows.Scan(&c.Turn, &c.Folder, &c.Path, &c.Before, &before, &c.After, &after, &c.Mode, &c.Undone); err != nil {
-			return nil, fmt.Errorf("scan change: %w", err)
-		}
-		// An empty file isn't a missing one.
-		if before && c.Before == nil {
-			c.Before = []byte{}
-		}
-		if after && c.After == nil {
-			c.After = []byte{}
-		}
-		changes = append(changes, c)
-	}
-	return changes, rows.Err()
 }
 
 func (db *database) getMessages(chatID string) ([]Message, error) {

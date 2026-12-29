@@ -529,10 +529,9 @@ func loadV2Schema(t *testing.T, dbPath string) *database {
 	return &database{conn: conn}
 }
 
-// TestFolderAndChanges checks a chat keeps its folder and the files its
-// replies changed, telling an empty file from a missing one, and that they
-// go with the chat.
-func TestFolderAndChanges(t *testing.T) {
+// TestChatColumns checks a chat keeps its folder, and whether it's pinned or
+// archived.
+func TestChatColumns(t *testing.T) {
 	db, err := newDatabase(filepath.Join(t.TempDir(), "db.sqlite"))
 	if err != nil {
 		t.Fatal(err)
@@ -541,41 +540,22 @@ func TestFolderAndChanges(t *testing.T) {
 	if err := db.saveChat(Chat{ID: "a", Title: "A", CreatedAt: time.Now(), Folder: "/work", Pinned: true}, 0); err != nil {
 		t.Fatal(err)
 	}
-	want := []Change{
-		{Turn: 0, Folder: "/work", Path: "new.txt", After: []byte{}, Mode: 0o600},
-		{Turn: 1, Folder: "/work", Path: "old.txt", Before: []byte("was"), After: nil, Mode: 0o644, Undone: true},
-	}
-	if err := db.setChanges("a", want); err != nil {
-		t.Fatal(err)
-	}
-	got, err := db.getChanges("a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Errorf("changes (-want +got):\n%s", diff)
-	}
 	if chat, err := db.getChat("a"); err != nil || chat.Folder != "/work" || !chat.Pinned || chat.Archived {
 		t.Errorf("chat = %+v, %v", chat, err)
 	}
 	if list, err := db.getAllChats(); err != nil || len(list) != 1 || list[0].Folder != "/work" || !list[0].Pinned || list[0].Archived {
 		t.Errorf("list = %+v, %v", list, err)
 	}
-	if err := db.deleteChat("a"); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := db.getChanges("a"); len(got) != 0 {
-		t.Errorf("a deleted chat left its changes: %+v", got)
-	}
 }
 
-// TestMigrationToV23 checks chats and settings carry on from the last release,
+// TestMigrationToV24 checks chats and settings carry on from the last release,
 // and from test builds that had some of the columns, and that the cached account
-// goes.
-func TestMigrationToV23(t *testing.T) {
+// and the copies of changed files go.
+func TestMigrationToV24(t *testing.T) {
 	for version, seed := range map[int]string{
 		19: ``,
 		22: `ALTER TABLE settings ADD COLUMN chat_settings TEXT NOT NULL DEFAULT ''; ALTER TABLE chats ADD COLUMN folder TEXT NOT NULL DEFAULT ''`,
+		23: `CREATE TABLE file_changes (chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE, before BLOB); INSERT INTO file_changes VALUES ('a', 'a secret')`,
 	} {
 		db, err := newDatabase(filepath.Join(t.TempDir(), "db.sqlite"))
 		if err != nil {
@@ -589,7 +569,6 @@ func TestMigrationToV23(t *testing.T) {
 			ALTER TABLE chats DROP COLUMN folder;
 			ALTER TABLE chats DROP COLUMN pinned;
 			ALTER TABLE chats DROP COLUMN archived;
-			DROP TABLE file_changes;
 			CREATE TABLE users (name TEXT, email TEXT);
 			INSERT INTO users VALUES ('Sam', 'sam@example.com');
 			INSERT INTO chats (id, title) VALUES ('a', 'A');
@@ -610,11 +589,8 @@ func TestMigrationToV23(t *testing.T) {
 		if err != nil || chat.Folder != "" || chat.Pinned || chat.Archived || len(chat.Messages) != 1 {
 			t.Errorf("from version %d, chat = %+v, %v", version, chat, err)
 		}
-		if err := db.setChanges("a", []Change{{Folder: "/work", Path: "a.txt"}}); err != nil {
-			t.Errorf("from version %d: %v", version, err)
-		}
-		if n := countRows(t, db, "sqlite_master WHERE name = 'users'"); n != 0 {
-			t.Errorf("from version %d, the cached account is still there", version)
+		if n := countRows(t, db, "sqlite_master WHERE name IN ('users', 'file_changes')"); n != 0 {
+			t.Errorf("from version %d, the cached account or copies of files are still there", version)
 		}
 	}
 }

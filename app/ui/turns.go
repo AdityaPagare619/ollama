@@ -39,15 +39,13 @@ type conversation struct {
 	approvals agent.ApprovalState
 	// said are the person's messages, in step with the user blocks.
 	said []*said
+	// changes are the files the reply going on changed.
+	changes []*change
 	// queue are messages sent while the chat worked, which the model hasn't
 	// got to.
 	queue []queued
-	// past is the chat as it was before a message was edited, until the next
-	// message.
-	past *past
-	// news is what the model hears with the next message, such as that its
-	// changes were undone, and heard what it hears at its next step, such
-	// as that a command it ran in the background ended.
+	// news is how commands in the background ended, for the model to hear with
+	// the next message, and heard for it to hear at its next step.
 	news, heard []string
 	// used is how much of the model's window the conversation takes, in
 	// tokens, or 0 if that isn't known, and system and tools how much of it
@@ -58,6 +56,16 @@ type conversation struct {
 	// outputs are what commands printed that was too long for the model,
 	// which can read more of it.
 	outputs tools.ShellOutputs
+}
+
+// said is one of the person's messages: what the model saw before it, so the
+// chat can go back to it.
+type said struct {
+	block string
+	// before is nil and known false in a chat from history, where the
+	// blocks say what there is to say.
+	before        []api.Message
+	known, whited bool
 }
 
 // turn is one message and everything the agent does after it.
@@ -156,23 +164,6 @@ type Queued struct {
 type outgoing struct {
 	Attached
 	Data string `json:"data,omitempty"`
-}
-
-// past is a chat before a message was edited, to go back to.
-type past struct {
-	info     chat
-	auto     bool
-	titled   bool
-	note     string
-	blocks   []Block
-	messages []api.Message
-	whited   bool
-	said     []*said
-	// at is the edited message, of those said, and block its block now.
-	// undone are the changes put back with the edit.
-	at     int
-	block  string
-	undone []*change
 }
 
 // errUnseen is a message with images for a model that can't see them.
@@ -288,11 +279,9 @@ func (cs *chats) start(v *view, m message, p Prefs) {
 	go cs.run(run, v, t, v.info, user, slices.Clone(history))
 }
 
-// ask adds one of the person's messages to a chat. before is what the model
-// saw before it. An edit before it can't be undone anymore, as the message
-// would go too. It returns the message's block. The lock is held.
+// ask adds one of the person's messages to a chat, and returns its block. before
+// is what the model saw before it. The lock is held.
 func (cs *chats) ask(v *view, m message, p Prefs, before []api.Message, whited bool) *Block {
-	v.past = nil
 	c := &v.info
 	c.Model, c.Effort = p.Model, p.Effort
 	c.Folder = cmp.Or(c.Folder, ownFolder())
@@ -449,44 +438,31 @@ func (cs *chats) sentFiles(id, block string) ([]Attached, error) {
 }
 
 // edit goes back to one of the person's messages, by its block, and has the
-// chat carry on from there with m in its place. With restore, the files
-// changed since are put back too. With again, it's only a message whose reply
-// went wrong, sent once more, so there's no edit to undo.
-func (cs *chats) edit(ctx context.Context, id, block string, m message, p Prefs, restore, again bool) (PutBack, error) {
+// chat carry on from there with m in its place. Files stay as they are.
+func (cs *chats) edit(ctx context.Context, id, block string, m message, p Prefs) error {
 	m.text = strings.TrimSpace(m.text)
 	if m.text == "" && len(m.shown) == 0 {
-		return PutBack{}, errors.New("the message is empty")
+		return errors.New("the message is empty")
 	}
 	if err := cs.halt(ctx, id); err != nil {
-		return PutBack{}, err
+		return err
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	v := cs.views[id]
 	if v == nil {
-		return PutBack{}, fmt.Errorf("no chat %q", id)
+		return fmt.Errorf("no chat %q", id)
 	}
 	if v.turn != nil {
-		return PutBack{}, errWorking
+		return errWorking
 	}
 	at := slices.IndexFunc(v.said, func(s *said) bool { return s.block == block })
 	from := slices.IndexFunc(v.blocks, func(b Block) bool { return b.ID == block })
 	if at < 0 || from < 0 {
-		return PutBack{}, errors.New("that message is gone")
+		return errors.New("that message is gone")
 	}
 	if err := v.folderGone(); err != nil {
-		return PutBack{}, err
-	}
-	old := &past{
-		info: v.info, auto: v.auto, titled: v.titled, note: v.note, blocks: v.blocks, messages: v.messages, whited: v.whited, said: v.said, at: at,
-	}
-	var put PutBack
-	if restore {
-		var changes []*change
-		for _, s := range v.said[at:] {
-			changes = append(changes, s.changes...)
-		}
-		old.undone, put = putBack(changes, false)
+		return err
 	}
 	s := v.said[at]
 	if v.messages, v.whited = slices.Clone(s.before), s.whited; !s.known {
@@ -499,57 +475,9 @@ func (cs *chats) edit(ctx context.Context, id, block string, m message, p Prefs,
 			v.info.Title, v.titled = "", false
 		}
 	}
-	v.used, v.news, v.unsaved, v.past = 0, nil, true, nil
+	v.used, v.news = 0, nil
 	cs.replaced(v)
 	cs.start(v, m, p)
-	if !again {
-		old.block = v.blocks[from].ID
-		v.past = old
-	}
-	cs.changed(v)
-	return put, nil
-}
-
-// unedit undoes the last edit: the chat is as it was before it, and so are
-// the files.
-func (cs *chats) unedit(ctx context.Context, id string) error {
-	if err := cs.halt(ctx, id); err != nil {
-		return err
-	}
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	v := cs.views[id]
-	if v == nil || v.past == nil || v.turn != nil {
-		return errors.New("there's no edit to undo")
-	}
-	old := v.past
-	var changes []*change
-	for _, s := range v.said[min(old.at, len(v.said)):] {
-		changes = append(changes, s.changes...)
-	}
-	putBack(changes, false)
-	slices.Reverse(old.undone)
-	putBack(old.undone, true)
-	// A name the person gave since stays.
-	if !v.auto && old.auto {
-		old.info.Title, old.auto = v.info.Title, false
-	}
-	v.info, v.auto, v.titled, v.note = old.info, old.auto, old.titled, old.note
-	if v.info.Status == "working" || v.info.Status == "waiting" {
-		v.info.Status = "stopped"
-	}
-	v.blocks, v.messages, v.whited, v.said = old.blocks, old.messages, old.whited, old.said
-	v.used, v.news, v.unsaved, v.past = 0, nil, true, nil
-	for i := range v.blocks {
-		if b := &v.blocks[i]; b.Kind == "end" {
-			if s := v.saidBy(b.ID); s != nil {
-				b.Changes = s.shown()
-			}
-		}
-	}
-	cs.replaced(v)
-	cs.changed(v)
-	cs.dirty(v)
 	return nil
 }
 
@@ -688,7 +616,6 @@ func (cs *chats) restore(ctx context.Context, v *view) error {
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	v.unsaved = true
 	cs.views[v.info.ID] = v
 	if t != nil {
 		v.turn, v.info.Status = nil, "stopped"

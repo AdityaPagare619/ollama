@@ -280,7 +280,7 @@ const cart: Snapshot = {
       kind: "end",
       time: now - 71e5,
       model: "gemma4:12b",
-      changes: { files: edits.map(({ patch: _, ...f }) => f) },
+      changes: edits,
     },
   ],
 };
@@ -445,10 +445,8 @@ export function fake(emit: (e: Event) => void) {
   // Events and results are copies, as Go's JSON is.
   const event = (e: object) =>
     emit(structuredClone({ seq: ++seq, ...e }) as Event);
-  // turns are the chats working, and before is each as it was before a
-  // message in it was last changed.
+  // turns are the chats working.
   const turns = new Map<string, object>();
-  const before = new Map<string, Pick<Snapshot, "blocks" | "chat">>();
   const chats = new Map<string, Snapshot>([
     ["sample", sample],
     ["cart", cart],
@@ -598,7 +596,6 @@ export function fake(emit: (e: Event) => void) {
         c.queued = [...(c.queued ?? []), item];
         return event({ type: "chat.queued", id: a.id, queued: c.queued });
       }
-      c.chat.edited = undefined;
       return void stream(c, a.text, a.files);
     },
     "chat.unqueue": (a) => {
@@ -617,42 +614,16 @@ export function fake(emit: (e: Event) => void) {
       turns.delete(a.id);
       return back;
     },
-    "chat.since": (a) => {
-      const c = chats.get(a.id)!;
-      const at = c.blocks.findIndex((b) => b.id === a.block);
-      return c.blocks
-        .slice(at)
-        .flatMap((b) => (b.changes?.undone ? [] : (b.changes?.files ?? [])))
-        .length;
-    },
     "chat.edit": (a) => {
       const c = chats.get(a.id)!;
       turns.delete(a.id);
       const at = c.blocks.findIndex((b) => b.id === a.block);
       const files = c.blocks[at].files;
-      before.set(a.id, { blocks: c.blocks, chat: c.chat });
       c.blocks = c.blocks.slice(0, at);
       event({ type: "chat.replaced", id: a.id, blocks: c.blocks });
       void stream(c, a.text, files);
-      const edited = a.again ? undefined : c.blocks[at].id;
-      c.chat = { ...c.chat, edited, changed: a.restore ? 0 : c.chat.changed };
-      event({ type: "chat.changed", chat: c.chat });
-      return { files: a.restore ? 2 : 0 };
     },
-    "chat.unedit": (a) => {
-      const c = chats.get(a.id)!;
-      turns.delete(a.id);
-      Object.assign(c, before.get(a.id));
-      event({ type: "chat.replaced", id: a.id, blocks: c.blocks });
-      event({ type: "chat.changed", chat: c.chat });
-    },
-    "chat.changes": (a) => {
-      const c = chats.get(a.id)!;
-      const reply = c.blocks.find((b) => b.id === a.block);
-      const undone = reply?.changes?.undone;
-      const repo = !a.block && /shop/.test(c.chat.folder ?? "");
-      return { files: undone || c.chat.changed ? edits : [], undone, repo };
-    },
+    "chat.changes": (a) => (chats.get(a.id)!.chat.changed ? edits : []),
     "chat.look": () => null,
     "command.stop": (a) => {
       for (const c of chats.values())
@@ -669,15 +640,6 @@ export function fake(emit: (e: Event) => void) {
             b.away = true;
             event({ type: "chat.block", id: a.id, block: b });
           }
-    },
-    "chat.undo": (a) => {
-      const c = chats.get(a.id)!;
-      const b = c.blocks.find((b) => b.id === a.block)!;
-      b.changes = { ...b.changes!, undone: !a.redo };
-      event({ type: "chat.block", id: a.id, block: b });
-      c.chat = { ...c.chat, changed: a.redo ? 2 : 0 };
-      event({ type: "chat.changed", chat: c.chat });
-      return { files: 2 };
     },
     "chat.folder": (a) => {
       const c = chats.get(a.id)!;
