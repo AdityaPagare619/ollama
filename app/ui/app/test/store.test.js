@@ -106,6 +106,19 @@ test("an incognito chat's unsent message goes with it", async () => {
   assert.deepEqual(page.draftOf("ghost"), { text: "", files: [] });
 });
 
+test("nothing comes back to an incognito chat that's closed", async () => {
+  let read, fail;
+  go["chat.send"] = () => new Promise((_, reject) => (fail = reject));
+  await page.openChat("ghost 2");
+  const sent = page.send("a secret");
+  const added = page.addFiles(new Promise((r) => (read = r)));
+  await page.openChat("a");
+  read([photo]);
+  fail(new Error("no"));
+  await Promise.all([sent, added]);
+  assert.deepEqual(page.draftOf("ghost 2"), { text: "", files: [] });
+});
+
 test("a chat is listed once something's said, whatever it's named", () => {
   const listed = (more) => {
     ollama.event({ type: "chat.changed", chat: chat("c", more) });
