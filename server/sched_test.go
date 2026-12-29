@@ -1016,6 +1016,30 @@ func TestSchedUseLoadedRunner(t *testing.T) {
 	require.Equal(t, req, fin)
 }
 
+// Models that stay loaded only know what was free when they loaded, which doesn't change.
+func TestSchedMeasuresFreedMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := InitScheduler(t.Context())
+		var free atomic.Uint64
+		s.getGpuFn = func(_ context.Context, runners []ml.FilteredRunnerDiscovery) []ml.DeviceInfo {
+			gpu := ml.DeviceInfo{TotalMemory: 24 << 30, FreeMemory: 20 << 30}
+			if len(runners) == 0 {
+				gpu.FreeMemory = free.Load()
+			}
+			return []ml.DeviceInfo{gpu}
+		}
+		leaving := &runnerRef{gpus: []ml.DeviceID{{Library: "CUDA", ID: "0"}}, discreteGPUs: true, vramSize: 10 << 30}
+		stays := &runnerRef{gpus: leaving.gpus}
+
+		free.Store(10 << 30)
+		start := time.Now()
+		recovered := s.waitForVRAMRecovery(leaving, []ml.FilteredRunnerDiscovery{leaving, stays})
+		free.Store(20 << 30)
+		<-recovered
+		require.Less(t, time.Since(start), time.Second)
+	})
+}
+
 func TestSchedUpdateFreeSpace(t *testing.T) {
 	ctx, done := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer done()

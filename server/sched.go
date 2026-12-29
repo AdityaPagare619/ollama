@@ -1473,6 +1473,10 @@ func (s *Scheduler) waitForVRAMRecovery(runner *runnerRef, runners []ml.Filtered
 	}
 	start := time.Now()
 
+	if len(runners) > 1 {
+		runners = nil // the others only know what was free when they loaded, so measure it
+	}
+
 	// Establish a baseline before we unload
 	gpusBefore := s.getGpuFn(context.Background(), runners)
 	var totalMemoryBefore, freeMemoryBefore uint64
