@@ -130,25 +130,27 @@ func (c *ClaudeDesktop) RestoreSuccessMessage() string {
 func (c *ClaudeDesktop) AutodiscoveryConfigured() bool { return false }
 
 // UsesOllamaGateway reports whether Claude Desktop is routed through the gateway that
-// earlier versions of the Ollama app ran.
+// earlier versions of the Ollama app ran. One that's open may still be after its settings
+// have moved to the server, as it reads them when it opens.
 func (c *ClaudeDesktop) UsesOllamaGateway() bool {
 	targets, err := claudeDesktopTargetPaths()
 	if err != nil {
 		return false
 	}
-	return claudeDesktopTargetsUseOllamaGateway(targets)
+	return claudeDesktopTargetsUse(targets, ClaudeDesktopAppAddr) ||
+		claudeDesktopTargetsUse(targets, envconfig.ConnectableHost().Host) && c.Running()
 }
 
 // MoveToServer points Claude Desktop at Ollama's server instead of that gateway, with the
-// same models.
-func (c *ClaudeDesktop) MoveToServer() error {
+// same models. It returns the headers that Claude sends the server once it's reopened.
+func (c *ClaudeDesktop) MoveToServer() (map[string]string, error) {
 	targets, err := claudeDesktopTargetPaths()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cfg, err := readClaudeDesktopJSON(targets.thirdPartyProfiles[0].profile)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	labels := map[string]string{}
 	for _, entry := range claudeDesktopAnySlice(cfg["inferenceModels"]) {
@@ -160,10 +162,14 @@ func (c *ClaudeDesktop) MoveToServer() error {
 	if len(models) == 0 {
 		// Before v0.40.15, Claude asked the gateway for them.
 		if models, err = earlierClaudeDesktopModels(); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return (&ClaudeDesktop{models: models}).ConfigureAutodiscovery()
+	headers := claudeDesktopHeaders(models)
+	if !claudeDesktopTargetsUse(targets, ClaudeDesktopAppAddr) {
+		return headers, nil // moved already
+	}
+	return headers, (&ClaudeDesktop{models: models}).ConfigureAutodiscovery()
 }
 
 func (c *ClaudeDesktop) Onboard() error {
@@ -242,6 +248,16 @@ func labelClaudeDesktopModels(labels map[string]string) []claudeDesktopModel {
 		}
 	}
 	return models
+}
+
+// claudeDesktopHeaders are what Claude sends with every request, for Ollama's server to go by.
+func claudeDesktopHeaders(models []claudeDesktopModel) map[string]string {
+	names := map[string]string{}
+	for _, m := range models {
+		names[m.Name] = m.Label
+	}
+	header, _ := json.Marshal(names)
+	return map[string]string{"X-Ollama-Models": string(header)}
 }
 
 func claudeDesktopAutoModePreference() (bool, error) {
@@ -653,13 +669,7 @@ func writeClaudeDesktopGatewayProfile(path, baseURL, apiKey string, forceChooser
 	cfg["chatTabEnabled"] = true
 	if len(models) > 0 {
 		cfg["inferenceModels"] = models
-		// Claude sends this with every request, for Ollama's server to go by.
-		names := map[string]string{}
-		for _, m := range models {
-			names[m.Name] = m.Label
-		}
-		header, _ := json.Marshal(names)
-		cfg["inferenceCustomHeaders"] = map[string]string{"X-Ollama-Models": string(header)}
+		cfg["inferenceCustomHeaders"] = claudeDesktopHeaders(models)
 	} else {
 		delete(cfg, "inferenceModels")
 	}
@@ -746,7 +756,7 @@ func readClaudeDesktopDeploymentMode(path string) string {
 	return mode
 }
 
-func claudeDesktopTargetsUseOllamaGateway(targets claudeDesktopTargets) bool {
+func claudeDesktopTargetsUse(targets claudeDesktopTargets, addr string) bool {
 	if len(targets.normalConfigs) == 0 || len(targets.thirdPartyProfiles) == 0 {
 		return false
 	}
@@ -759,14 +769,14 @@ func claudeDesktopTargetsUseOllamaGateway(targets claudeDesktopTargets) bool {
 		if readClaudeDesktopDeploymentMode(target.desktopConfig) != "3p" {
 			return false
 		}
-		if !claudeDesktopThirdPartyProfileUsesOllamaGateway(target) {
+		if !claudeDesktopThirdPartyProfileUses(target, addr) {
 			return false
 		}
 	}
 	return true
 }
 
-func claudeDesktopThirdPartyProfileUsesOllamaGateway(target claudeDesktopThirdPartyPaths) bool {
+func claudeDesktopThirdPartyProfileUses(target claudeDesktopThirdPartyPaths, addr string) bool {
 	if readClaudeDesktopAppliedID(target.meta) != claudeDesktopProfileID {
 		return false
 	}
@@ -778,13 +788,13 @@ func claudeDesktopThirdPartyProfileUsesOllamaGateway(target claudeDesktopThirdPa
 	if s, _ := cfg["inferenceProvider"].(string); s != "gateway" {
 		return false
 	}
-	if s, _ := cfg["inferenceGatewayBaseUrl"].(string); !claudeDesktopGatewayURLMatches(s) {
+	if s, _ := cfg["inferenceGatewayBaseUrl"].(string); !claudeDesktopGatewayURLMatches(s, addr) {
 		return false
 	}
 	return true
 }
 
-func claudeDesktopGatewayURLMatches(value string) bool {
+func claudeDesktopGatewayURLMatches(value, addr string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(value))
 	if err != nil || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
 		return false
@@ -792,7 +802,7 @@ func claudeDesktopGatewayURLMatches(value string) bool {
 	if strings.TrimRight(parsed.EscapedPath(), "/") != "" {
 		return false
 	}
-	return strings.EqualFold(parsed.Scheme, "http") && strings.EqualFold(parsed.Host, ClaudeDesktopAppAddr)
+	return strings.EqualFold(parsed.Scheme, "http") && strings.EqualFold(parsed.Host, addr)
 }
 
 func readClaudeDesktopJSONAllowMissing(path string) (map[string]any, error) {

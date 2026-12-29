@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,11 +24,14 @@ func withClaudeDesktopPlatform(t *testing.T, goos string) {
 	t.Helper()
 	oldGOOS := claudeDesktopGOOS
 	oldRecommended := claudeDesktopRecommended
+	oldRunning := claudeDesktopIsRunning
 	claudeDesktopGOOS = goos
 	claudeDesktopRecommended = "http://127.0.0.1:1"
+	claudeDesktopIsRunning = func(context.Context) (bool, error) { return false, nil }
 	t.Cleanup(func() {
 		claudeDesktopGOOS = oldGOOS
 		claudeDesktopRecommended = oldRecommended
+		claudeDesktopIsRunning = oldRunning
 	})
 }
 
@@ -317,12 +321,27 @@ func TestClaudeDesktopMoveToServer(t *testing.T) {
 			if !claude.UsesOllamaGateway() {
 				t.Fatal("Claude isn't using the app's gateway to begin with")
 			}
-			if err := claude.MoveToServer(); err != nil {
+			headers, err := claude.MoveToServer()
+			if err != nil {
 				t.Fatal(err)
 			}
 			shown, address := claudeDesktopShown(t, home)
 			if want := envconfig.ConnectableHost().String(); !slices.Equal(shown, tt.want) || address != want || claude.UsesOllamaGateway() {
 				t.Errorf("Claude shows %q from %s, want %q from %s", shown, address, tt.want, want)
+			}
+
+			// One that's still open asks the gateway, and doesn't send the models yet.
+			settings := targets.normalConfigs[0]
+			if err := os.WriteFile(settings, []byte(`{"theme":"dark","deploymentMode":"3p"}`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			claudeDesktopIsRunning = func(context.Context) (bool, error) { return true, nil }
+			again, err := claude.MoveToServer()
+			if name, model, _ := strings.Cut(tt.want[0], " "); err != nil || !claude.UsesOllamaGateway() || !maps.Equal(again, headers) || headers["X-Ollama-Models"] != `{"`+name+`":"`+model+`"}` {
+				t.Errorf("the headers for one that's open are %v, then %v, %v", headers, again, err)
+			}
+			if got, _ := os.ReadFile(settings); string(got) != `{"theme":"dark","deploymentMode":"3p"}` {
+				t.Errorf("its settings were written again: %s", got)
 			}
 		})
 	}
