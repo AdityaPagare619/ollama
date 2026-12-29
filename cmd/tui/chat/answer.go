@@ -40,22 +40,12 @@ type laidOut struct {
 	blocks                   []mdBlock
 }
 
-// above is the space between what's printed and the live rows.
-func (r *liveResponse) above() []string {
-	if r.apart || r.thinking.all.Len() > 0 {
-		return oneRow.rows()
-	}
-	return r.answer.gap.rows()
-}
-
-// hold is the empty rows that keep the prompt where it is when an answer gets
-// shorter, as it does when the marks around a word turn out to be bold.
+// hold is the empty rows that keep the prompt from moving up, until the person sends
+// something else. An answer gets shorter when the marks around a word turn out to be bold,
+// and when words come back after a wait that had a row of its own.
 func (m *transcript) hold(rows, most int) []string {
-	if m.live.answer.all.Len() == 0 {
-		return nil
-	}
 	free := max(0, most-rows)
-	rows += m.height + len(m.live.above())
+	rows += m.height + len(m.aboveLive())
 	if !m.live.held {
 		m.live.reached, m.live.held = rows, true
 	}
@@ -161,7 +151,7 @@ func (m *transcript) commitBlock() bool {
 		a.next(min(line.end()+1, len(a.text)), flow{any: a.flow.any, ends: above, block: true})
 		return true
 	}
-	width := m.size.width - gutter
+	width := m.size.text()
 	blocks := a.lay(width, m.size.height)
 	if len(blocks) == 0 {
 		return false
@@ -234,7 +224,7 @@ func (m *transcript) printTo(end int) {
 		m.addCode(a.code, from)
 		a.next(end, flow{any: true, block: true})
 	default:
-		width := m.size.width - gutter
+		width := m.size.text()
 		blocks := a.lay(width, m.size.height)
 		for len(blocks) > 1 && a.lines[blocks[0].lines].at < end {
 			end -= a.lines[blocks[0].lines].at
@@ -357,7 +347,7 @@ func (m *transcript) addCode(code *codeText, from int) {
 		m.faded = true
 	}
 	m.addToAnswer(block{lay: func(_, after int) []rowAt {
-		return prefixRows(code.rows(max(from, after), to), strings.Repeat(" ", gutter))
+		return prefixRows(code.rows(max(from, after), to), strings.Repeat(" ", codeIndent))
 	}, gap: a.gap})
 	a.gap = noRow
 }
@@ -375,7 +365,16 @@ func (m *transcript) commitLines() {
 	var rows []string
 	for _, line := range a.lines[:n] {
 		rows = append(rows, line.text)
+		if !isFence(line.text) {
+			continue
+		}
+		if a.code == nil { // It can be formatted again before the code ends.
+			a.code = &codeText{language: markdownCodeFenceLanguage(strings.TrimSpace(line.text))}
+		} else {
+			a.code = nil
+		}
 	}
+	a.flow = flow{any: true, block: a.flow.block}
 	b := fixed(rows)
 	b.gap = a.gap
 	m.addToAnswer(b)
@@ -390,7 +389,6 @@ func (m *transcript) addToAnswer(b block) {
 	if m.live.apart {
 		b.gap = oneRow
 	}
-	m.settle()
 	m.blocks = append(m.blocks, b)
 	m.live.apart = false
 }
@@ -414,11 +412,11 @@ func (a *liveAnswer) rows(width, limit int) (rows []rowAt) {
 		}
 	}
 	switch {
-	case a.code != nil:
-		return a.codeRows(width)
 	case a.raw:
 		add(untab(a.text), len(a.text))
 		return rows
+	case a.code != nil:
+		return a.codeRows(width)
 	}
 	for i, b := range a.look(width, limit) {
 		if i > 0 {
@@ -428,7 +426,7 @@ func (a *liveAnswer) rows(width, limit int) (rows []rowAt) {
 				a.gap = a.part.gap
 			}
 		} else if a.printed > 0 {
-			b.rows = trimEmpty(b.rows)
+			a.gap, b.rows = noRow, trimEmpty(b.rows)
 		}
 		for _, row := range b.rows[max(0, len(b.rows)-limit):] {
 			add(row.text, row.end)
@@ -447,7 +445,7 @@ func untab(text string) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		var b strings.Builder
-		column := gutter
+		column := 0
 		for j, part := range strings.Split(line, "\t") {
 			if j > 0 {
 				b.WriteString(strings.Repeat(" ", 8-column%8))
@@ -494,20 +492,20 @@ func (a *liveAnswer) codeRows(width int) (rows []rowAt) {
 		if words := strings.TrimSpace(text); isFence(text) || words != "" && strings.HasPrefix("```", words) {
 			break // It will end the code.
 		}
-		for _, row := range hang(wrapHighlightedMarkdownCode(a.code.last(text), max(1, width-1-gutter))) {
+		for _, row := range wrapHighlightedMarkdownCode(a.code.last(text), max(1, width-1-codeIndent)) {
 			rows = append(rows, rowAt{text: row, end: line.end()})
 		}
 	}
-	return rows
+	return prefixRows(rows, strings.Repeat(" ", codeIndent))
 }
 
 // isFence reports whether a line starts or ends a block of code.
 func isFence(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "```") }
 
-// liveThoughts lays out thinking as it's written, each finished line once.
+// liveThoughts is thinking while it's written. If it shows, only its last line is live.
 type liveThoughts struct {
-	all   strings.Builder
-	rows  []string
+	all   strings.Builder // what isn't printed yet
+	rows  []string        // of the lines that are complete
 	read  int
 	width int
 }
@@ -519,14 +517,79 @@ func (t *liveThoughts) lines(width, limit int) []string {
 	text := t.all.String()
 	for {
 		line, _, whole := strings.Cut(text[t.read:], "\n")
-		line = strings.TrimSuffix(line, "\r")
+		read := len(line) + 1
 		if !whole {
 			return trimBlank(slices.Concat(t.rows[max(0, len(t.rows)-limit):], wrapThought(line, width)))
 		}
 		if strings.TrimSpace(line) != "" || len(t.rows) > 0 {
 			t.rows = append(t.rows, wrapThought(line, width)...)
 		}
-		t.read += len(line) + 1
+		t.read += read
+	}
+}
+
+// addThinking goes on with a thought, or starts one.
+func (m *transcript) addThinking(text string) {
+	t := &m.live.thinking
+	if t.all.Len() == 0 && !m.afterThought() {
+		text = strings.TrimLeft(text, " \t\r\n")
+	}
+	t.all.WriteString(text)
+}
+
+// commitThoughts prints the lines that are complete. Empty ones wait for what follows them.
+func (m *transcript) commitThoughts() {
+	text := m.live.thinking.all.String()
+	done := strings.TrimRight(text[:strings.LastIndexByte(text, '\n')+1], " \t\r\n")
+	if done == "" || !m.thinking {
+		return
+	}
+	m.addThought(done)
+	_, rest, _ := strings.Cut(text[len(done):], "\n")
+	m.live.thinking = liveThoughts{}
+	m.live.thinking.all.WriteString(rest)
+}
+
+// think prints the rest of the thinking once it's done.
+func (m *transcript) think() {
+	if text := m.live.thinking.all.String(); strings.TrimSpace(text) != "" {
+		m.addThought(text)
+	}
+	m.live.thinking = liveThoughts{}
+}
+
+func (m *transcript) addThought(text string) {
+	_, lines := blankLines(text)
+	b := thoughtBlock(lines)
+	if b.gap = m.aboveThought(); m.thinking {
+		m.add(b)
+	} else {
+		m.blocks = append(m.blocks, b)
+	}
+}
+
+func (m *transcript) afterThought() bool {
+	n := len(m.blocks)
+	return n > 0 && m.blocks[n-1].thought
+}
+
+// aboveThought is the space above the thinking that isn't printed yet.
+func (m *transcript) aboveThought() gap {
+	if !m.afterThought() {
+		return oneRow
+	}
+	blank, _ := blankLines(m.live.thinking.all.String())
+	return gap(blank - 1)
+}
+
+// blankLines counts the empty lines at the start, and returns the others.
+func blankLines(text string) (n int, rest string) {
+	for {
+		line, after, whole := strings.Cut(text, "\n")
+		if !whole || strings.TrimSpace(line) != "" {
+			return n, text
+		}
+		n, text = n+1, after
 	}
 }
 

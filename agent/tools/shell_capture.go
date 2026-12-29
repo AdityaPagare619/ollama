@@ -89,7 +89,7 @@ func (l logSummary) notice() string {
 	}
 	counts := l.emitted.String()
 	if l.emitted.bytes != l.saved.bytes {
-		counts = "Partial log · " + counts + " emitted · first " + l.saved.String()
+		counts = "Partial log. " + counts + " emitted. First " + l.saved.String()
 		if l.saved.openLine {
 			counts += " (last line cut)"
 		}

@@ -23,7 +23,7 @@ func TestMarkdownCodeColors(t *testing.T) {
 		for _, dark := range []bool{false, true} {
 			lipgloss.SetHasDarkBackground(dark)
 			got := renderMarkdownForView(source, 80)
-			if text := stripChatANSI(got); text != "Run go test here.\n\n  go test -run \"TestChat\" ./cmd && echo 'done'\n\nNext" {
+			if text := stripChatANSI(got); text != "Run go test here.\n\n    go test -run \"TestChat\" ./cmd && echo 'done'\n\nNext" {
 				t.Errorf("%v dark=%v changed the text: %q", profile, dark, text)
 			}
 			if colored := got != stripChatANSI(got); colored == (profile == termenv.Ascii) || colored && seen[got] {
@@ -39,7 +39,7 @@ func TestShellScrollbackPreservesWhitespace(t *testing.T) {
 	lipgloss.SetColorProfile(termenv.TrueColor)
 	const source = "```bash\n\tprintf 'first line\nx'\t# keep\ttabs\n\n```"
 	got := (markdownRenderer{width: 15, scrollback: true}).render(source)
-	if stripChatANSI(got) != "      printf 'first line\n  x'    # keep    tabs" {
+	if stripChatANSI(got) != "        printf 'first line\n    x'    # keep    tabs" {
 		t.Fatalf("shell highlighting changed the copied command: %q", got)
 	}
 }
@@ -306,7 +306,7 @@ func TestCodeIsColoredAsItIsWritten(t *testing.T) {
 		printed = append(printed, b.printed...)
 	}
 	got := strings.Trim(strings.Join(printed, "\n"), "\n")
-	if want := strings.Join(hang(strings.Split(renderAnswer(source, 78, true), "\n")), "\n"); got != want {
+	if want := strings.Join(strings.Split(renderAnswer(source, 78, true), "\n"), "\n"); got != want {
 		t.Fatalf("the colors depend on how it came:\n%q\n%q", got, want)
 	}
 }

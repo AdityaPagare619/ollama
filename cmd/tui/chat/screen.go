@@ -37,6 +37,9 @@ type screen struct {
 	page    []string // the rows on the full screen
 	full    bool
 	locate  bool // ask where the cursor is, after the next frame
+	jumps   bool // the cursor does when the window gets shorter, as in Terminal
+	look    bool // ask before the next frame
+	moved   bool // the last frame wasn't as high as the one before, or it printed something
 }
 
 // A step comes before the live rows of a frame. It opens or closes the full
@@ -47,8 +50,9 @@ type step struct {
 
 	mode string // a sequence that leaves the cursor where it is
 
-	rows []string // finished text
-	over int      // how many rows above the live ones it replaces
+	rows  []string // finished text
+	over  int      // how many rows above the live ones it replaces
+	again bool     // It draws them again, so it can be done in two halves.
 
 	asks   bool // It asks where the cursor is, and nothing after it is drawn yet.
 	redraw bool // Then it clears the rows it goes over, and the live ones.
@@ -89,6 +93,9 @@ func newScreen(out io.Writer, width, height int, wake func()) *screen {
 // draw hands over a frame: what's waiting, then the live rows. Only call it when
 // the screen is ready. It calls shown, if there is one, when they're on screen.
 func (s *screen) draw(rows []string, shown func()) {
+	if slices.ContainsFunc(s.waiting, func(step step) bool { return step.asks }) {
+		shown = nil // The rows only come with the next frame.
+	}
 	if bytes := s.frame(rows); len(bytes) > 0 {
 		s.write(frame{bytes: bytes, shown: shown, half: len(s.live) == 0})
 	} else if shown != nil {
@@ -153,6 +160,11 @@ func (s *screen) clear(b *bytes.Buffer) {
 
 func (s *screen) frame(rows []string) []byte {
 	var b bytes.Buffer
+	s.moved = len(s.waiting) > 0 || len(rows) != len(s.live)
+	if s.look && !s.full {
+		s.ask(true)
+		b.WriteString(askPlace)
+	}
 	for i, step := range s.waiting {
 		switch {
 		case step.page > 0:
@@ -196,11 +208,12 @@ func (s *screen) frame(rows []string) []byte {
 	} else {
 		s.drawLive(&b, rows)
 	}
-	if s.locate && !s.full {
+	if s.locate && !s.look && !s.full {
 		s.ask(true)
 		b.WriteString(askPlace)
 		s.locate = false
 	}
+	s.look = false
 	if b.Len() == 0 {
 		return nil
 	}
@@ -239,9 +252,6 @@ func (s *screen) print(b *bytes.Buffer, step step) {
 				clean = true
 			}
 		}
-		if color, text, _ := strings.Cut(row, " "); isBand(row) && !s.wraps { // The same goes for a band.
-			row = color + ansi.EraseLineRight + " " + strings.Replace(text, ansi.EraseLineRight, "", 1)
-		}
 		b.WriteString(row + "\r\n")
 		s.under = max(0, s.under-rowHeight(row, s.width))
 	}
@@ -274,10 +284,7 @@ func (s *screen) goOn(rows []string, half bool) {
 
 func (s *screen) drawLive(b *bytes.Buffer, rows []string) {
 	rows = slices.Clone(rows[max(0, len(rows)-s.height):]) // The cursor can't go back into the scrollback.
-	if rows = trimRight(rows); s.wraps {
-		rows = solid(rows, s.width)
-	}
-	if len(rows) == 0 {
+	if rows = trimRight(rows); len(rows) == 0 {
 		s.print(b, step{})
 		return
 	}
@@ -312,7 +319,7 @@ func (s *screen) drawLive(b *bytes.Buffer, rows []string) {
 				b.WriteString(join)
 			}
 			if row = fit(row, s.width-1); i < end {
-				row = strings.TrimSuffix(row, bandEnd) + "\x1b[9999G " + bandEnd // To the end of the row, whatever that is by now.
+				row += "\x1b[9999G " // To the end of the row, whatever that is by now.
 			}
 			b.WriteString(row)
 			continue
@@ -360,8 +367,7 @@ func (s *screen) drawPage(b *bytes.Buffer, rows []string) {
 	s.page = rows
 }
 
-// put writes a row over what was there. Bands clear the rest of the line
-// themselves. A row that fills the line has to do it first, or it would erase its
+// put writes a row over what was there. A row that fills the line has to do it first, or it would erase its
 // own last letter. A tab skips columns, and so does a wide letter that wraps, so
 // those rows clear their place first too.
 func (s *screen) put(b *bytes.Buffer, row string) {
@@ -373,7 +379,7 @@ func (s *screen) put(b *bytes.Buffer, row string) {
 	}
 	if column >= s.width {
 		row = ansi.EraseLineRight + strings.ReplaceAll(row, ansi.EraseLineRight, "")
-	} else if !isBand(row) {
+	} else {
 		row += ansi.EraseLineRight
 	}
 	b.WriteString(row)
@@ -408,11 +414,16 @@ func (s *screen) acquire() error {
 		return err
 	}
 	s.raw = raw
+	s.begin()
+	return nil
+}
+
+// begin starts to draw from where the cursor is.
+func (s *screen) begin() {
 	s.setOpen(true)
 	s.lost()
 	s.live, s.low, s.locate = nil, 0, true
-	s.do(step{mode: askSync + "\r" + s.modes(true)})
-	return nil
+	s.do(step{mode: s.modes(true)})
 }
 
 func (s *screen) release() {
@@ -420,6 +431,7 @@ func (s *screen) release() {
 		return
 	}
 	s.drain()
+	s.look, s.locate = false, false // Something else would get the answer.
 	frame := s.frame(nil)
 	if s.full {
 		s.do(step{page: -1})

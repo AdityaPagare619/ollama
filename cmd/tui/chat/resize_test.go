@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
+	"github.com/ollama/ollama/agent"
 	"github.com/ollama/ollama/api"
 )
 
@@ -83,7 +84,7 @@ func TestSizeChanges(t *testing.T) {
 			"write " + numbers(0, 8), "frame", "reply", "size 20x14",
 		}},
 		"a step opens before the terminal answers": {width: 63, height: 17, shell: 14, steps: []string{
-			"reply", "size 40x18", "seen", "write {\n- not a list\n- not a li", "reply", "frame", "size 40x13", "ctrl+o", "frame",
+			"reply", "size 40x18", "seen", "write {\n- not a list\n- not a li", "reply", "frame", "size 40x13", "frame",
 		}},
 		"colors change where a message is cut off": {app: "kitty", width: 90, steps: []string{
 			"write " + lines(0, 6), "frame", "size 60", "seen", "still", "frame", "place", "frame", "colors", "frame",
@@ -99,16 +100,16 @@ func TestSizeChanges(t *testing.T) {
 		}},
 		"a step is cut off above its first row": {app: "VS Code", width: 111, height: 15, shell: 1, pulls: true, steps: []string{
 			"write ```\nq000", "write \n", "size 111x17", "seen", "write =", "use edit", "write e \n", "reply", "frame", "write \n",
-			"ctrl+o", "write e", "use bash", "write c", "think " + strings.Repeat("a thought ", 22), "frame", "size 114x22", "seen",
+			"write e", "use bash", "write c", "think " + strings.Repeat("a thought ", 22), "frame", "size 114x22", "seen",
 			"still", "frame", "place", "write \n", "write c", "frame", "size 128x28",
 		}},
 		"only the end of a step shows": {app: "VS Code", width: 55, height: 21, shell: 11, pulls: true, steps: []string{
-			"write ere](https://ollama.com) a*b 日本", "ctrl+o", "write ://ollama.com) q000 q001 今天的天\xe6\xb0", "write \x8e\xbb公园散步吧。 `place` ",
+			"write ere](https://ollama.com) a*b 日本", "write ://ollama.com) q000 q001 今天的天\xe6\xb0", "write \x8e\xbb公园散步吧。 `place` ",
 			"write a*b q002 q003", "use bash", "frame", "size 74x13", "seen", "still", "frame", "place", "write 们", "think " + strings.Repeat("a thought ", 17),
-			"frame", "ctrl+o", "frame", "size 92x18",
+			"frame", "frame", "size 92x18",
 		}},
 		"only a thought is live": {app: "Ghostty", width: 100, steps: []string{
-			"ctrl+t", "think " + strings.Repeat("a thought ", 30), "frame", "size 20x10", "seen", "frame", "write " + numbers(0, 2),
+			"thoughts", "think " + strings.Repeat("a thought ", 30), "frame", "size 20x10", "seen", "frame", "write " + numbers(0, 2),
 		}},
 		"a tab is wider than a letter": {app: "kitty", width: 70, raw: true, steps: []string{
 			"write q000\nq001\n\t" + numbers(2, 4), "frame", "size 40", "seen", "frame", "told", "frame",
@@ -173,6 +174,52 @@ func TestNewWidthInTheMiddle(t *testing.T) {
 				}
 				if got, want := strings.Join(from.term.text(), "\n"), strings.Join(want.term.text(), "\n"); got != want {
 					t.Fatalf("%s in %q, from 73 to %d columns:\n%s\n\nwant:\n%s", kind, app, width, got, want)
+				}
+			}
+		}
+	}
+}
+
+// Terminal keeps the last row in place, also when it's empty. That can push off the row with
+// the cursor. What's left behind goes away once it's back.
+func TestShorterWindowInTerminal(t *testing.T) {
+	inColor(t)
+	for _, steps := range []int{1, 2, 5, 30} { // rows at a time
+		for _, least := range []int{10, 14, 20, 26} {
+			for _, running := range []bool{false, true} {
+				w := session{width: 80, height: 40, shell: 2, cleared: true}.open(t)
+				w.write(numbers(0, 8) + "\n\n" + numbers(8, 11))
+				w.frame()
+				w.do("place")
+				if running {
+					w.event(&agent.ToolCallDetected{})
+					w.event(&agent.ToolStarted{ToolName: "bash", Args: map[string]any{"command": "make"}})
+				} else {
+					w.transcript.finish("", nil, w.state)
+					w.turn = nil
+				}
+				w.settle()
+				size := func(height int) {
+					w.term.resize(80, height)
+					w.told = tea.WindowSizeMsg{Width: 80, Height: height}
+					w.update(w.told)
+					w.frame()
+					w.do("place")
+					w.do("frame")
+				}
+				for height := 40 - steps; height > least; height -= steps {
+					size(height)
+				}
+				size(least)
+				w.settle()
+				size(40)
+				w.settle()
+				text := strings.Join(w.term.text(), "\n")
+				if n := strings.Count(text, ">>>"); n != 2 { // The question has one too.
+					t.Fatalf("%d rows at a time to %d, running %v: %d prompts\n%s", steps, least, running, n, text)
+				}
+				if wrong := w.end(); wrong != "" {
+					t.Fatalf("%d rows at a time to %d, running %v: %s", steps, least, running, wrong)
 				}
 			}
 		}
@@ -248,7 +295,7 @@ func TestLateTerminalsPushNothing(t *testing.T) {
 // A thought can come in the middle of an answer. It's kept with the words under it.
 func TestThoughtThatDoesntFit(t *testing.T) {
 	w := openWindow(t, "kitty", 100, 20)
-	w.do("ctrl+t")
+	w.do("thoughts")
 	w.write(numbers(0, 8))
 	w.do("think once upon a time")
 	w.frame()
@@ -275,25 +322,53 @@ func TestLiveRowsThatDontFit(t *testing.T) {
 			"an indented line":   "    ",
 			"one in a quote":     ">     ",
 		} {
-			for _, model := range []string{"writer", ""} { // With and without a row under the prompt.
-				t.Run(fmt.Sprintf("%s, %s, model %q", app, kind, model), func(t *testing.T) {
-					for height := 8; height < 20; height++ {
-						w := session{app: app, width: 100, height: 20, shell: 30}.open(t)
-						w.state.Model = model
-						w.write(start + numbers(0, 8))
-						w.frame()
-						w.write(" " + numbers(8, 10)) // It isn't on the screen yet.
-						w.resize(20, height)
-						w.frame()
-						w.write(" " + numbers(10, 11) + "\n")
-						w.frame()
-						w.resize(100, 20)
-						if wrong := w.end(); wrong != "" {
-							t.Fatalf("%d rows: %s", height, wrong)
-						}
+			t.Run(app+", "+kind, func(t *testing.T) {
+				for height := 8; height < 20; height++ {
+					w := session{app: app, width: 100, height: 20, shell: 30}.open(t)
+					w.write(start + numbers(0, 8))
+					w.frame()
+					w.write(" " + numbers(8, 10)) // It isn't on the screen yet.
+					w.resize(20, height)
+					w.frame()
+					w.write(" " + numbers(10, 11) + "\n")
+					w.frame()
+					w.resize(100, 20)
+					if wrong := w.end(); wrong != "" {
+						t.Fatalf("%d rows: %s", height, wrong)
 					}
-				})
+				}
+			})
+		}
+	}
+}
+
+// Another width lays out what's on screen again, also in the middle of an answer.
+func TestTextWidth(t *testing.T) {
+	inColor(t)
+	for _, app := range []string{"kitty", "Ghostty", "VS Code", "tmux", ""} {
+		w := session{app: app, width: 140, height: 30}.open(t)
+		written := 0
+		for _, c := range []struct{ width, most int }{{0, 90}, {120, 120}, {FullWidth, 139}, {60, 60}, {0, 90}} {
+			change := w.state.Preferences
+			change.Width = c.width
+			DisplayChange{Preferences: change}.apply(w.chatModel)
+			w.write(" " + numbers(written, written+4))
+			written += 4
+			w.settle()
+			widest := 0
+			for _, row := range w.term.text() {
+				if strings.Contains(row, " words") {
+					widest = max(widest, ansi.StringWidth(row))
+				}
 			}
+			if widest > c.most || widest < c.most-20 && written > 8 {
+				t.Fatalf("%s, up to %d: a row has %d columns\n%s", app, c.most, widest, strings.Join(w.term.text(), "\n"))
+			}
+		}
+		w.resize(100, 30) // It stays that way in a new window size.
+		w.settle()
+		if wrong := w.end(); wrong != "" {
+			t.Fatalf("%s: %s", app, wrong)
 		}
 	}
 }
@@ -311,20 +386,6 @@ func TestFooterEndsWithALetter(t *testing.T) {
 	}
 }
 
-// It has three rows, or only one in a narrow window.
-func TestTopOfTheHeaderScrolledAway(t *testing.T) {
-	inColor(t)
-	for height := 8; height < 30; height++ {
-		w := openWindow(t, "", 31, height)
-		w.transcript.load(nil, true, w.header())
-		w.write("a line\na line\na line\n")
-		w.frame()
-		w.do("place")
-		w.resize(30, height)
-		w.settle()
-	}
-}
-
 // With the slash menu there can be more rows than a small window has.
 func TestMenuInASmallWindow(t *testing.T) {
 	inColor(t)
@@ -338,7 +399,7 @@ func TestMenuInASmallWindow(t *testing.T) {
 			w.frame()
 			w.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
 			w.frame()
-			prompts := 1
+			prompts := 2              // The question has one too.
 			if w.pushes(99, height) { // Ghostty pushes that off, and there it stays.
 				prompts++
 			}
@@ -348,7 +409,7 @@ func TestMenuInASmallWindow(t *testing.T) {
 			w.frame()
 			w.resize(99, height+1)
 			w.frame()
-			if n := strings.Count(strings.Join(w.term.text(), "\n"), "█"); n > prompts {
+			if n := strings.Count(strings.Join(w.term.text(), "\n"), ">>>"); n > prompts {
 				t.Fatalf("%s, %d rows: %d prompts\n%s", app, height, n, strings.Join(w.term.text(), "\n"))
 			}
 			w.write(" " + numbers(3, 5))

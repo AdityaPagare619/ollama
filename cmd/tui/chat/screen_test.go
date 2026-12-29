@@ -9,8 +9,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/charmbracelet/x/ansi"
 )
 
 var sampleWords = []string{"plain", "words", "in", "a", "row", "\x1b[1mbold\x1b[0m", "\x1b[32mgreen\x1b[0m", "日本語", "한국", "👍", "👩‍👩‍👧", "é"}
@@ -132,7 +130,7 @@ func sampleLive(r *rand.Rand, width int, tabs bool) []string {
 	for range r.Intn(6) {
 		row := sampleRow(r, width, tabs)
 		if r.Intn(4) == 0 {
-			row = "\x1b[48;5;235m  " + strings.ReplaceAll(sampleRow(r, width-8, tabs), "\x1b[0m", "\x1b[0m\x1b[48;5;235m") + ansi.EraseLineRight + bandEnd
+			row = "\x1b[48;5;235m " + strings.ReplaceAll(sampleRow(r, width-8, tabs), "\x1b[0m", "\x1b[0m\x1b[48;5;235m") + " \x1b[0m"
 		}
 		live = append(live, row)
 	}
@@ -235,16 +233,6 @@ func TestLongLineInATallerWindow(t *testing.T) {
 		if got := strings.Join(term.text(), "\n"); !strings.Contains(got+"\n", "$\na prompt\n") {
 			t.Fatalf("%d times:\n%s", n, got)
 		}
-	}
-}
-
-func TestFullBandKeepsItsLastLetter(t *testing.T) {
-	term := newTerminal(10, 6)
-	s := newScreen(term, 10, 6, func() {})
-	s.do(step{rows: []string{"  question" + ansi.EraseLineRight + bandEnd}})
-	term.Write(s.frame([]string{"  a prompt" + ansi.EraseLineRight + bandEnd}))
-	if got := strings.Join(term.text(), "|"); got != "  question|  a prompt" {
-		t.Fatalf("screen = %q", got)
 	}
 }
 

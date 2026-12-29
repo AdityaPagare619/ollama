@@ -214,7 +214,7 @@ func (r markdownRenderer) block(lines []mdLine, f flow) mdBlock {
 			b.lines++
 			b.rows = r.narrow().codeBlock(code, language)
 		}
-		prefixRows(b.rows, strings.Repeat(" ", gutter))
+		prefixRows(b.rows, strings.Repeat(" ", codeIndent))
 		b.next.block = true
 	case mdTable:
 		var table markdownTable
@@ -350,9 +350,16 @@ type markdownInlineRune struct {
 
 // Parse emphasis before wrapping so delimiters can span visual lines.
 func (r markdownRenderer) wrap(line mdLine, width int) []rowAt {
+	if end := line.end(); !line.half && 0 < end && end <= r.from {
+		return printedRow(end)
+	}
 	runes, open := parseInline(line.text, line.at, 0)
 	return r.wrapRunes(runes, line.end(), r.changes(line, open), width)
 }
+
+// printedRow stands for all rows up to a place that's printed. They're left out in the end,
+// so wrapping and coloring them would be for nothing. Like them, it isn't empty.
+func printedRow(end int) []rowAt { return []rowAt{{text: "…", end: end}} }
 
 // changes is the place in a line from which more text could change it. open is the
 // first mark that isn't closed.
@@ -389,7 +396,12 @@ func (r markdownRenderer) wrapRunes(runes []markdownInlineRune, end, changes, wi
 	}
 	for _, place := range []int{r.from, r.to} {
 		if n := runeAt(runes, place); n > 0 && place <= end {
-			wrap(runes[:n], place)
+			if place == r.from {
+				rows = printedRow(place)
+				rows[0].open = n >= sure
+			} else {
+				wrap(runes[:n], place)
+			}
 			if n < len(runes) && runes[n].r == ' ' { // as at the end of any row
 				n++
 			}
@@ -736,8 +748,9 @@ func (r markdownRenderer) blockquote(lines []mdLine) (rows []rowAt, used int) {
 	for i := len(rows) - 1; i >= 0 && rows[i].end <= 0; i-- { // They're there even with nothing under them.
 		rows[i].end, rows[i].open = end, r.growing
 	}
+	bar := chatBlockquoteStyle.Render("▎") + " "
 	for i := range rows {
-		rows[i].text = chatBlockquoteStyle.Render("▎") + " " + rows[i].text
+		rows[i].text = bar + rows[i].text
 	}
 	return rows, used
 }
@@ -896,6 +909,9 @@ func (r markdownRenderer) continuationParagraph(lines []mdLine, inside int) ([]r
 		starts, moved = append(starts, text.Len()), append(moved, line.at-text.Len())
 		text.WriteString(line.text)
 	}
+	if end := lines[used-1].end(); 0 < end && end <= r.from {
+		return prefixRows(printedRow(end), strings.Repeat(" ", inside)), used
+	}
 	source := func(at int) int {
 		line, found := slices.BinarySearch(starts, at)
 		if !found {
@@ -941,9 +957,12 @@ func indentOf(line string) int {
 
 const wholeLines = 1 << 20
 
-// narrow leaves room to set a block of code apart from the text around it.
+// codeIndent sets a block of code apart from the text around it.
+const codeIndent = 4
+
+// narrow leaves room for that.
 func (r markdownRenderer) narrow() markdownRenderer {
-	r.width = max(1, r.width-gutter)
+	r.width = max(1, r.width-codeIndent)
 	return r
 }
 

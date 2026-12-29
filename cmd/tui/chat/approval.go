@@ -42,7 +42,8 @@ type approvalPrompt struct {
 	choices                         []approvalChoice
 	cursor, offset, page, maxOffset int
 
-	shown atomic.Int64 // when the person could first see it
+	fits  bool          // in the window
+	shown *atomic.Int64 // when the person could first see it there
 
 	detail []string // for a width and a theme: comparing a long file takes a while
 	width  int
@@ -50,7 +51,7 @@ type approvalPrompt struct {
 }
 
 func newApprovalPrompt(msg approvalMsg) *approvalPrompt {
-	p := &approvalPrompt{approvalMsg: msg}
+	p := &approvalPrompt{approvalMsg: msg, shown: new(atomic.Int64)}
 	if msg.trustDir != "" {
 		p.choices = []approvalChoice{
 			{"No, exit", agent.Approval{Decision: agent.DenyAndContinue}},
@@ -114,7 +115,7 @@ func reviewLines(review *agent.ReviewDecision, width int) []string {
 		meta += " (" + review.Risk + " risk)"
 	}
 	if review.Model != "" {
-		meta += " · " + review.Model
+		meta += "   " + review.Model
 	}
 	header := chatHeaderStyle.Render(title) + chatMetaStyle.Render(tui.TerminalText(meta))
 	lines := strings.Split(ansi.Wrap(header, width, ""), "\n")
@@ -187,55 +188,69 @@ func (p *approvalPrompt) choose(msg tea.KeyMsg) *agent.Approval {
 	return nil
 }
 
-// lines draws the question in the box the person types in. Long details page.
+// lines draws the question. Long details page. A short window leaves out the empty rows and
+// then all choices but the selected one, never the question.
 func (p *approvalPrompt) lines(width, height int) []string {
-	inner := width - gutter
+	if p.fits = height >= 4; !p.fits {
+		return []string{ansi.Truncate("Make the window taller to answer.", width, "…")}
+	}
 	title := "Trust this folder?"
-	detail := strings.Split(ansi.Hardwrap(tui.TerminalText(p.trustDir), inner, true), "\n")
+	detail := strings.Split(ansi.Hardwrap(tui.TerminalText(p.trustDir), width, true), "\n")
 	if p.trustDir == "" {
-		if dark := lipgloss.HasDarkBackground(); p.detail == nil || p.width != inner || p.dark != dark {
-			p.detail, p.width, p.dark = approvalBody(p.req, inner), inner, dark
+		if dark := lipgloss.HasDarkBackground(); p.detail == nil || p.width != width || p.dark != dark {
+			p.detail, p.width, p.dark = approvalBody(p.req, width), width, dark
 		}
 		title, detail = approvalTitle(p.req), p.detail
 	}
-	room := height - len(p.choices) - 3
-	// Keep the full target visible while paging the diff. If the question
-	// itself fills the screen, page through it along with the diff.
-	body := styledRows(title, inner, bold)
-	if len(body) >= room {
-		detail = append(body, detail...)
-		body = nil
+	body := styledRows(title, width, bold)
+	var choices []string
+	for i, choice := range p.choices {
+		label := ansi.Truncate(fmt.Sprintf("%d. %s", i+1, choice.label), width-2, "…")
+		if i == p.cursor {
+			choices = append(choices, bold.Render("▸ "+label))
+		} else {
+			choices = append(choices, "  "+label)
+		}
 	}
-	room -= len(body)
-	p.page = clamp(room-2, 1, max(1, len(detail)))
+	room := height - len(body) - len(choices) - 3
+	short := room < 1
+	if short {
+		if height < len(body)+len(choices)+2 {
+			choices = choices[p.cursor : p.cursor+1]
+		}
+		if height < len(body)+3 { // The question fills the window, so it pages too.
+			detail, body = append(body, detail...), nil
+		}
+		room = height - len(body) - len(choices) - 1
+	}
+	p.page = clamp(room, 1, max(1, len(detail)))
+	if !short {
+		p.page = clamp(room-2, 1, max(1, len(detail)))
+	}
 	p.maxOffset = max(0, len(detail)-p.page)
 	p.offset = min(p.offset, p.maxOffset)
-	if len(body) > 0 && room >= p.page+1 {
+	if !short && room >= p.page+1 {
 		body = append(body, "")
 	}
 	body = append(body, detail[p.offset:min(len(detail), p.offset+p.page)]...)
-	if room >= p.page+2 {
+	if !short && room >= p.page+2 {
 		body = append(body, "")
 	}
-	for i, choice := range p.choices {
-		label := ansi.Truncate(fmt.Sprintf("%d. %s", i+1, choice.label), inner-2, "…")
-		if i == p.cursor {
-			body = append(body, bold.Render("▸ "+label))
-		} else {
-			body = append(body, "  "+label)
-		}
+	body = append(body, choices...)
+	if !short {
+		body = append(body, "")
 	}
-	pairs := []string{"enter", "to choose"}
+	pairs := []string{"Enter", "to choose"}
 	if p.maxOffset > 0 {
-		pairs = append([]string{"pgup/pgdn", fmt.Sprintf("%d of %d lines", p.offset+p.page, len(detail))}, pairs...)
+		pairs = append([]string{"PgUp/PgDn", fmt.Sprintf("%d of %d lines", p.offset+p.page, len(detail))}, pairs...)
 	}
-	return append(hang(append(body, "")), keys(width, pairs...))
+	return append(body, ansi.Truncate(keys(pairs...), width, "…"))
 }
 
 // seen reports whether it was on screen long enough for a key to be meant for it.
 func (p *approvalPrompt) seen() bool {
 	at := p.shown.Load()
-	return at != 0 && time.Since(time.Unix(0, at)) >= answerAfter
+	return p.fits && at != 0 && time.Since(time.Unix(0, at)) >= answerAfter
 }
 
 type TerminalTrustPrompter struct{}
@@ -266,7 +281,7 @@ func (m *approvalModel) View() string {
 	if m.result != nil {
 		return ""
 	}
-	return strings.Join(m.lines(max(12, m.width-1), m.height), "\n")
+	return strings.Join(m.lines(clamp(m.width-1, 12, defaultWidth), m.height), "\n")
 }
 
 func (m *approvalModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -276,6 +291,9 @@ func (m *approvalModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if v.Type == tea.KeyEsc || v.Type == tea.KeyCtrlC {
 			return m, tea.Quit
+		}
+		if !m.fits {
+			return m, nil
 		}
 		if m.result = m.choose(v); m.result != nil {
 			return m, tea.Quit

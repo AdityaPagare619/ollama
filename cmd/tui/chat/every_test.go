@@ -38,9 +38,9 @@ var pieces = []struct {
 	{"all of them", 2, []string{"- a\n", "  - b\n", "1. c\n", "\n", "text here\n", "  more\n", "```\n", "  ```\n", "code\n", "| a | b |\n", "|---|---|\n", "x | y\n", "---|---\n", "> q\n", "> - r\n", "> | a |\n", "> |---|\n", "# h\n", "---\n", "**", "`", "1.", "5 ", "日本", "   p\n", ">\n"}},
 }
 
-// TestEveryCut writes every short answer there is, letter by letter, and checks the
-// rules in AGENTS.md at every letter. Run it with -more 2 after a change to how
-// answers are laid out or printed.
+// TestEveryCut writes every short answer there is, letter by letter. At every letter, what's
+// printed has to stay as it was, and with the live rows it has to look the way it would if
+// this were all of the answer. In the end it's the same as an answer laid out at once.
 func TestEveryCut(t *testing.T) {
 	profile := lipgloss.ColorProfile()
 	lipgloss.SetColorProfile(termenv.Ascii)
@@ -122,8 +122,8 @@ func TestLooks(t *testing.T) {
 		"a\n- b\nc":                           "a\n\n• b\nc",
 		"- a\n\n\n- b\n1. c":                  "• a\n\n• b\n1. c",
 		"> a\n> - b\n\nc":                     "▎ a\n▎ \n▎ • b\n\nc",
-		"a\n```\nx\n\n  y\n```\nb":            "a\n\n  x\n\n    y\n\nb",
-		"- a\n  ```\n  x\n  ```\n- b":         "• a\n\n    x\n\n• b",
+		"a\n```\nx\n\n  y\n```\nb":            "a\n\n    x\n\n      y\n\nb",
+		"- a\n  ```\n  x\n  ```\n- b":         "• a\n\n      x\n\n• b",
 		"| a | b |\n|---|--:|\n| 1 | 22 |\nc": "┌───┬────┐\n│ a │  b │\n├───┼────┤\n│ 1 │ 22 │\n└───┴────┘\n\nc",
 		"a | b\n---|---\n1 | 2":               "┌───┬───┐\n│ a │ b │\n├───┼───┤\n│ 1 │ 2 │\n└───┴───┘",
 		"- a\n  | b | c |\n  |---|---|\n  | 1 | 2 |\n- d": "• a\n\n  ┌───┬───┐\n  │ b │ c │\n  ├───┼───┤\n  │ 1 │ 2 │\n  └───┴───┘\n\n• d",
@@ -192,7 +192,7 @@ func (c *cutter) write(m *transcript, before, piece string) *transcript {
 		at = next
 		m.commit(true)
 		m.print()
-		m.reflow(wrap)
+		m.reflow()
 		text, now := before+piece[:next], m.there(false)
 		if strings.HasPrefix(text, "```") && len(now) > 1 && strings.TrimSpace(now[1]) == "" {
 			c.wrong.add("code starts with an empty row", text, now, nil)
@@ -247,7 +247,7 @@ func (m *transcript) there(live bool) (rows []string) {
 		rows = append(rows, b.printed...)
 	}
 	if live {
-		rows = append(append(rows, m.live.above()...), hang(m.live.lines)...)
+		rows = append(append(rows, m.aboveLive()...), m.live.lines...)
 	}
 	return rows
 }
@@ -264,14 +264,14 @@ func tidyRows(rows []string) []string {
 
 // whole is an answer laid out at once.
 func (c *cutter) whole(text string, printed bool) []string {
-	width := newLayout(c.columns, 1000).width - gutter
+	width := newLayout(c.columns, 1000).text()
 	r := answerRenderer(width)
 	r.scrollback = printed
 	rows := rowTexts(r.lay(mdLines(strings.TrimRight(tui.TerminalText(text), "\n"))))
 	if !printed {
 		rows = strings.Split(ansi.Hardwrap(strings.Join(rows, "\n"), width, true), "\n")
 	}
-	return tidyRows(hang(rows))
+	return tidyRows(rows)
 }
 
 // look checks that an answer looks as if this were all of it.

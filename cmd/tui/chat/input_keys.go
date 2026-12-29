@@ -29,7 +29,8 @@ type questions struct {
 	mu     sync.Mutex
 	open   []bool   // where the cursor is, or if false only how wide the window is
 	last   int64    // when it was asked for the last one
-	at     placeMsg // half of an answer
+	at     placeMsg // the last answer, or half of the next one
+	came   bool     // one did since it was asked for the last one
 	width  int      // of the window for the last frame that asked
 	atOnce bool     // It can show several frames at once.
 }
@@ -39,6 +40,18 @@ func (q *questions) ask(place bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.open, q.last = append(q.open, place), time.Now().UnixNano()
+	q.came = q.came && !place
+}
+
+// late is for when the last question had long enough. If there was an answer in that time, it
+// was for that one, even if it looked like the answer to an earlier one that got lost.
+func (q *questions) late() (at placeMsg, ok bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.came {
+		q.open = nil
+	}
+	return q.at, q.came
 }
 
 // waiting reports whether the terminal still has something to answer.
@@ -100,7 +113,7 @@ func (in *keyInput) heard(seq string) bool {
 	case seq[len(seq)-1] == 't' && n[0] == 8:
 		in.width, in.open = n[2], in.open[1:]
 	case seq[len(seq)-1] == 'R' && place >= 0:
-		in.at.row, in.at.column = n[0]-1, n[1]-1
+		in.at.row, in.at.column, in.came = n[0]-1, n[1]-1, true
 		if in.open = in.open[place+1:]; !slices.Contains(in.open, true) {
 			go in.send(in.at) // The program may be waiting for this read.
 		}

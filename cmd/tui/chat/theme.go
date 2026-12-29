@@ -17,11 +17,6 @@ var (
 
 	chatMetaStyle = gray
 
-	chatCursorStyle = lipgloss.NewStyle().
-			Reverse(true)
-
-	chatBlankCursorStyle = lipgloss.NewStyle()
-
 	chatUserStyle = lipgloss.NewStyle()
 
 	// Numbered blues are the same everywhere. ANSI blue is purple in Apple Terminal.
@@ -39,12 +34,6 @@ var (
 
 	chatTableBorderStyle = lipgloss.NewStyle().
 				Foreground(lipgloss.AdaptiveColor{Light: "250", Dark: "240"})
-
-	chatPickerTitleStyle = lipgloss.NewStyle().
-				Bold(true)
-
-	chatPickerMetaStyle = lipgloss.NewStyle().
-				Faint(true)
 
 	chatHistoryTitleStyle = lipgloss.NewStyle().
 				Bold(true)

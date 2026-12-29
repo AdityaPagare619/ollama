@@ -33,18 +33,18 @@ func (m *composer) menuLines(s State, width int) []string {
 	}
 	var lines []string
 	for i, c := range completions[start:end] {
-		style, mark := gray, "  "
+		style, mark := gray, "   "
 		if start+i == selected && c.value != "" {
-			style, mark = bold, "▸ "
+			style, mark = bold, "  ▸"
 		}
 		label := tui.TerminalText(c.label)
 		pad := strings.Repeat(" ", nameWidth-lipgloss.Width(c.label)+4)
 		description := ansi.Truncate(tui.TerminalText(c.description), max(0, width-nameWidth-10), "…")
-		row := style.Render(mark+label+pad) + gray.Render(description)
+		row := style.Render(mark+" "+label+pad) + gray.Render(description) // Under what's typed.
 		lines = append(lines, ansi.Truncate(row, width, "…"))
 	}
 	if more := len(completions) - end; more > 0 {
-		lines = append(lines, gray.Render(fmt.Sprintf("  ↓ %d more", more)))
+		lines = append(lines, typed(false, gray.Render(fmt.Sprintf("%d more", more))))
 	}
 	return lines
 }

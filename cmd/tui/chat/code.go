@@ -67,6 +67,9 @@ func colorCode(language, source string) (string, bool) {
 // colorLines colors whole lines of a file, so a comment or a string that spans
 // some of them keeps its color.
 func colorLines(path string, lines []string) []string {
+	if len(lines) == 0 { // Joined, that's the same as one empty line.
+		return nil
+	}
 	source := strings.Join(lines, "\n") + "\n"
 	key := [2]string{path, source}
 	if colored, ok := codeCache[key]; ok {

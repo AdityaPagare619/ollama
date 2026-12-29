@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"math/rand"
@@ -8,10 +9,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ollama/ollama/agent"
+	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/cmd/tui"
 )
 
@@ -41,20 +44,22 @@ func openWindow(t *testing.T, app string, width, height int) *window {
 	}}
 	w.screen, w.input, w.heard = newScreen(w.term, width, height, func() {}), &keyInput{}, make(chan tea.Msg, 1)
 	w.input.send = func(msg tea.Msg) { w.heard <- msg }
-	w.screen.open, w.screen.locate, w.screen.ask = true, true, w.input.ask
+	w.screen.open, w.screen.locate, w.screen.ask, w.screen.raw = true, true, w.input.ask, func() {}
 	w.measure = func() tea.Msg { return w.told }
 	w.input.atOnce = app != ""
 	switch app {
 	case "kitty":
 		w.screen.kitty, w.term.kitty = true, true
 	case "Ghostty":
-		w.transcript.wrapsBands, w.screen.wraps, w.term.counts = true, true, true
+		w.screen.wraps, w.term.counts = true, true
 	case "VS Code":
 		w.transcript.splits, w.screen.joins, w.term.xterm = true, true, true
 	case "tmux":
 		w.term.sticks, w.term.splits = true, true
 	case "iTerm2":
 		w.term.splits = true
+	case "":
+		w.term.anchors, w.screen.jumps = true, true
 	}
 	w.update(w.told)
 	return w
@@ -76,6 +81,14 @@ func (w *window) resize(width, height int) {
 	w.term.resize(width, height)
 	w.told = tea.WindowSizeMsg{Width: width, Height: height}
 	w.update(w.told)
+}
+
+// lend gives the terminal to a program that prints something.
+func (w *window) lend(prints string) {
+	w.letGo()
+	w.transcript.give()
+	fmt.Fprint(w.term, prints)
+	w.screen.begin()
 }
 
 // settle is for when nothing changed for a while.
@@ -108,31 +121,31 @@ func (w *window) do(step string) bool {
 	case "reply": // to a command
 		t.commandText("reply")
 		w.replies++
-	case "ctrl+o", "ctrl+t":
-		w.toggle(step == "ctrl+o")
-		w.shrunk = true
+	case "thoughts": // show from now on, or don't
+		showThinking(w.state.Snapshot(), !t.thinking).apply(w.chatModel)
 	case "wrap": // words, or don't
 		w.state.WordWrap = !w.state.WordWrap
 	case "colors": // are different now
 		t.recolor()
 	case "reader": // opens
-		if t.history != nil || len(t.blocks) == 0 {
+		if t.reader != nil {
 			return false
 		}
-		w.readFrom(0)
+		t.openReader()
 	case "esc":
-		if t.history == nil {
+		if t.reader == nil {
 			return false
 		}
-		t.historyKey(tea.KeyMsg{Type: tea.KeyEsc})
+		t.closeReader()
 	case "size": // of the terminal: 80x24, or 80 if it stays as high
 		width, height := 0, w.term.height
 		fmt.Sscanf(what, "%dx%d", &width, &height)
 		if w.behind || w.soon || !w.canBe(width, height) {
 			return false
 		}
-		if w.soon = w.app == "Ghostty" && w.pushes(width, height); w.soon {
-			if w.made != w.term.width || w.wide != w.term.width {
+		if w.soon = (w.app == "Ghostty" || w.app == "") && w.pushes(width, height); w.soon {
+			if w.made != w.term.width || w.wide != w.term.width || w.news || w.untold {
+				w.soon = false
 				return false // It lets the program draw between two changes.
 			}
 			w.do("place") // Nothing was on its way.
@@ -158,7 +171,7 @@ func (w *window) do(step string) bool {
 			return false
 		}
 		w.input.last = 0
-		w.update(noAnswerMsg{})
+		w.update(noAnswerMsg(w.questions))
 	case "frame":
 		if t.asked || w.news && w.soon || w.untold && w.app == "" && (t.stale || t.faded) && !t.unsure {
 			return false
@@ -183,7 +196,9 @@ func (w *window) pushes(width, height int) bool {
 // canBe reports whether the terminal can change to a size. If the live rows don't fit
 // it, some are pushed into the scrollback, where they stay. Nothing can be done about that
 // if there are more of them than the window shows, as with a very long table, or in a
-// terminal that can tell of its size late. tmux and iTerm2 do that.
+// terminal that can tell of its size late. tmux and iTerm2 do that. In Terminal they go
+// away once they're back, but only if it's sure how many there are. TestShorterWindowInTerminal
+// has those cases.
 func (w *window) canBe(width, height int) bool {
 	t := &w.transcript
 	if w.screen.full {
@@ -205,7 +220,7 @@ var (
 func (w *window) wrong() string {
 	live := len(w.transcript.live.lines)
 	switch {
-	case w.news, w.screen.full, w.transcript.redrawing != nil, w.transcript.broken != nil, live > 0 && w.transcript.live.tall == 0, w.layout.columns < w.layout.width:
+	case w.news, w.screen.full, w.transcript.look != nil, w.transcript.leftovers(), w.transcript.redrawing != nil, w.transcript.broken != nil, live > 0 && w.transcript.live.tall == 0, w.layout.columns < w.layout.width:
 		return "" // Not everything is on the screen.
 	case w.transcript.rows > w.term.height:
 		return fmt.Sprintf("%d live rows in a window of %d", w.transcript.rows, w.term.height)
@@ -250,13 +265,17 @@ type session struct {
 	app           string
 	width, height int
 	shell         int  // rows above it
+	cleared       bool // the screen was, so there's older text above and empty rows below
 	pulls, raw    bool // the terminal takes rows back from the scrollback, and nothing is formatted
 	steps         []string
 }
 
 func (s session) open(t *testing.T) *window {
 	w := openWindow(t, s.app, s.width, s.height)
-	w.term.pulls, w.state.WordWrap = s.pulls, !s.raw
+	w.term.pulls, w.state.WordWrap = s.pulls || s.app == "", !s.raw
+	if s.cleared {
+		fmt.Fprint(w.term, strings.Repeat("older\r\n", s.height+20)+"\x1b[H\x1b[J")
+	}
 	fmt.Fprint(w.term, strings.Repeat("shell\r\n", s.shell))
 	w.transcript.user("the question")
 	w.do("frame")
@@ -291,7 +310,11 @@ func (w *window) end() string {
 	w.transcript.finish("", nil, w.state)
 	w.turn = nil
 	w.settle()
-	for where, rows := range map[string][]string{"on the terminal": w.term.text(), "in the reader": w.transcript.all(w.layout.width)} {
+	if w.transcript.leftovers() { // They go away once all of them are on the screen.
+		w.resize(w.term.width, len(w.term.rows))
+		w.settle()
+	}
+	for where, rows := range map[string][]string{"on the terminal": w.term.text(), "in the reader": w.transcript.all(w.layout)} {
 		if wrong := w.wrongIn(rows); wrong != "" {
 			return fmt.Sprintf("%s\n%s at the end\n%s", wrong, where, strings.Join(rows, "\n"))
 		}
@@ -351,9 +374,10 @@ func randomSession(t *testing.T, seed int64, narrow int) (string, session) {
 	width, height := 50+r.Intn(70), 10+r.Intn(26)
 	s := session{
 		app: []string{"kitty", "Ghostty", "VS Code", "tmux", "iTerm2", ""}[r.Intn(6)], width: width, height: height,
-		shell: r.Intn(height), pulls: oneIn(2), raw: oneIn(8),
+		shell: r.Intn(height), cleared: oneIn(3), pulls: oneIn(2), raw: oneIn(8),
 	}
 	w := s.open(t)
+	w.term.anchors, w.screen.jumps = false, false // Terminal can leave a copy if this happens while words come.
 	do := func(step string) bool {
 		s.steps = append(s.steps, step)
 		return w.do(step)
@@ -382,9 +406,9 @@ func randomSession(t *testing.T, seed int64, narrow int) (string, session) {
 		case 2, 3:
 			do("use " + []string{"bash", "edit"}[r.Intn(2)])
 		case 4:
-			do("think " + strings.Repeat("a thought ", r.Intn(30)))
+			do("think " + strings.Repeat([]string{"a thought ", "a thought\n"}[r.Intn(2)], r.Intn(30)))
 		case 5, 6:
-			do([]string{"ctrl+o", "ctrl+t"}[r.Intn(2)])
+			do("thoughts")
 		case 7:
 			do("colors")
 		case 8:
@@ -394,7 +418,7 @@ func randomSession(t *testing.T, seed int64, narrow int) (string, session) {
 		case 9:
 			do("reader")
 		case 10, 11, 12, 13, 14:
-			if w.transcript.history != nil {
+			if w.transcript.reader != nil {
 				do("esc")
 			}
 		}
@@ -414,7 +438,7 @@ func randomSession(t *testing.T, seed int64, narrow int) (string, session) {
 				if width, height, late = to, h, r.Intn(3); w.transcript.unsure {
 					late = r.Intn(5)
 				}
-			} else if s.app == "" && w.state.WordWrap && len(w.answers) == 1 && kind < 5 && h >= 26 && from >= 40 && 2*to >= from && !w.transcript.unsure && !w.behind && w.transcript.live.thinking.all.Len() == 0 {
+			} else if s.app == "iTerm2" && w.state.WordWrap && len(w.answers) == 1 && kind < 5 && h >= 26 && from >= 40 && 2*to >= from && !w.transcript.unsure && !w.behind && w.transcript.live.thinking.all.Len() == 0 {
 				return fmt.Sprintf("too much is live to go from %d to %dx%d:\n%s", from, to, h, strings.Join(w.screen.live, "\n")), s
 			}
 		}
@@ -444,7 +468,10 @@ func randomSession(t *testing.T, seed int64, narrow int) (string, session) {
 			return fmt.Sprintf("%s\nin %q, kind %d\n%s", wrong, s.app, kind, strings.Join(w.term.text(), "\n")), s
 		}
 	}
-	return w.end(), s
+	if wrong := w.end(); !w.over {
+		return wrong, s
+	}
+	return "", s
 }
 
 // numberedText is the next piece of an answer.
@@ -476,4 +503,123 @@ func numberedText(r *rand.Rand, kind int, number func() string) string {
 		lines[i] = regexp.MustCompile(`\b(the|its|answer|while|arrives)\b`).ReplaceAllStringFunc(line, func(string) string { return number() })
 	}
 	return strings.Join(lines, "")
+}
+
+// Whatever comes on top of whatever else, in the end the conversation is there once, with one
+// prompt under it. Only what needs the full screen uses it, and only what shows can be answered.
+func TestOneThingOnTopOfAnother(t *testing.T) {
+	inColor(t)
+	key := func(k tea.KeyMsg) func(*window) { return func(w *window) { w.key(k) } }
+	event := func(events ...agent.EventPayload) func(*window) {
+		return func(w *window) {
+			for _, e := range events {
+				w.event(e)
+			}
+		}
+	}
+	done := func(reply Reply, err error) func(*window) {
+		return func(w *window) { reply.State = w.state.SessionState; w.update(doneMsg{reply: reply, err: err}) }
+	}
+	things := map[string]func(*window){
+		"a new size":  func(w *window) { w.resize(50, 40) },
+		"a new theme": func(w *window) { w.transcript.recolor() },
+		"Ctrl+O":      key(tea.KeyMsg{Type: tea.KeyCtrlO}),
+		"Ctrl+T":      key(tea.KeyMsg{Type: tea.KeyCtrlT}),
+		"Esc":         key(tea.KeyMsg{Type: tea.KeyEsc}),
+		"Esc twice":   key(tea.KeyMsg{Type: tea.KeyEsc, Alt: true}),
+		"a page":      func(w *window) { SystemPrompt("Be kind.").apply(w.chatModel) },
+		"a picker":    func(w *window) { Picker{Title: "Pick", Items: []tui.SelectItem{{Name: "this"}}}.apply(w.chatModel) },
+		"words":       event(&agent.MessageDelta{Content: "more "}),
+		"a step":      event(&agent.ToolStarted{ToolName: "read"}, &agent.ToolFinished{ToolName: "read", ToolStatus: agent.ToolStatusDone}),
+		"the end":     done(Reply{}, nil),
+		"an error":    done(Reply{}, errors.New("no luck")),
+		"/clear":      done(Reply{Result: Result{Action: Clear{}}}, nil),
+		"a question": func(w *window) {
+			msg := approvalMsg{answer: make(chan agent.Approval, 1)}
+			msg.req.AddToolCall("1", "bash", "command", map[string]any{"command": "make"})
+			w.typed = time.Time{}
+			w.update(msg)
+		},
+		"an edited message": func(w *window) {
+			if len(w.sent) == 2 {
+				w.turn.replacing, w.back = &replacement{at: 1, draft: draft{input: []rune("message 3")}}, goingBack{}
+				w.composer.reset()
+				w.update(api.ChatRequest{})
+			}
+		},
+		"the editor": func(w *window) {
+			if !w.transcript.elsewhere() && w.overlay == (overlay{}) {
+				w.lend("ed: bye\r\n")
+			}
+		},
+	}
+	try := func(t *testing.T, app, one, between, other string) {
+		w := openWindow(t, app, 60, 40)
+		w.turn = nil
+		w.loadTranscript([]api.Message{
+			{Role: "user", Content: "message 1"},
+			{Role: "assistant", Content: "answer 1", Thinking: "an idea"},
+			{Role: "user", Content: "message 2"},
+			{Role: "assistant", Content: "answer 2"},
+		})
+		w.settle()
+		for _, thing := range []string{one, other} {
+			if w.turn == nil && !strings.HasPrefix(thing, "Esc") { // Esc would stop it.
+				w.turn = testTurn(t)
+			}
+			things[thing](w)
+			for _, step := range strings.Fields(between) {
+				w.do(step)
+			}
+		}
+		w.settle()
+		w.settle()
+		screen := func() string {
+			text := strings.Join(w.term.text(), "\n")
+			if full := w.term.main != nil; full != w.transcript.elsewhere() || full && w.term.main.main != nil {
+				t.Fatalf("wrong screen, full: %v\n%s", full, text)
+			}
+			if p := w.overlay.approval; p != nil && (p.shown.Load() != 0) != strings.Contains(text, "Run this command?") {
+				t.Fatalf("can be answered: %v\n%s", p.shown.Load() != 0, text)
+			}
+			return text
+		}
+		screen()
+		for range 2 { // Close what's open.
+			w.overlay = overlay{}
+			if w.transcript.elsewhere() {
+				w.key(tea.KeyMsg{Type: tea.KeyEsc})
+			}
+			w.settle()
+		}
+		text := screen()
+		if len(w.sent) == 0 {
+			return // What was cleared can stay in the scrollback.
+		}
+		want := map[string]int{"message 1": 1, "answer 1": 1, "message 2": 1, "answer 2": 1, "message 3": 0, ">>>": 3}
+		if one == "an edited message" || other == "an edited message" {
+			if want["message 3"] = 1; one == "the editor" { // Nothing above what that wrote changes.
+				want[">>>"]++
+			} else {
+				want["message 2"], want["answer 2"] = 0, 0
+			}
+		}
+		if w.back.on {
+			want["message 2"]++ // It's in the prompt, too.
+		}
+		for part, times := range want {
+			if n := strings.Count(text, part); n != times {
+				t.Fatalf("%q is there %d times, not %d\n%s", part, n, times, text)
+			}
+		}
+	}
+	for _, app := range []string{"kitty", "tmux", ""} {
+		for one := range things {
+			for other := range things {
+				for _, between := range []string{"", "frame", "frame place frame"} {
+					t.Run(fmt.Sprintf("%s: %s, %s, %s", app, one, between, other), func(t *testing.T) { try(t, app, one, between, other) })
+				}
+			}
+		}
+	}
 }

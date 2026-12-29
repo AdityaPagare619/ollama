@@ -13,6 +13,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 	"github.com/ollama/ollama/agent"
 	"github.com/ollama/ollama/api"
@@ -146,7 +147,7 @@ func TestStreamedAnswerMatchesWholeAnswer(t *testing.T) {
 		}
 		m.transcript.flush(m.state)
 		m.transcript.print()
-		got := gaps(m.transcript.all(m.layout.width))
+		got := gaps(m.transcript.all(m.layout))
 		var printed []string
 		for _, b := range m.transcript.blocks {
 			for _, row := range b.printed {
@@ -162,7 +163,7 @@ func TestStreamedAnswerMatchesWholeAnswer(t *testing.T) {
 		whole := chatModel{layout: m.layout, state: m.state}
 		whole.transcript.size = m.layout
 		whole.loadTranscript([]api.Message{{Role: "assistant", Content: answer}})
-		if want := gaps(whole.transcript.all(m.layout.width)); got != want {
+		if want := gaps(whole.transcript.all(m.layout)); got != want {
 			a, b := strings.Split(got, "\n"), strings.Split(want, "\n")
 			at := firstDifference(a, b)
 			t.Fatalf("seed %d, width %d, wrap %v, row %d:\n%s\n\nwant:\n%s\n\nfrom %q", seed, width, wrap, at, around(a, at), around(b, at), answer)
@@ -188,12 +189,15 @@ func TestAnswerIsRightAtEveryStep(t *testing.T) {
 			m.transcript.event(agent.Event{Payload: &agent.MessageDelta{Content: answer[at:to]}}, m.state)
 			at = to
 			m.frame()
-			shown := m.transcript.all(m.layout.width)
+			shown := m.transcript.all(m.layout)
 			if len(m.transcript.live.lines) > 0 {
-				shown = slices.Concat(shown, m.transcript.live.above(), hang(m.transcript.live.lines))
+				shown = slices.Concat(shown, m.transcript.aboveLive(), m.transcript.live.lines)
 			}
 			got := stripChatANSI(gaps(shown))
-			want := stripChatANSI(gaps(hang(strings.Split(renderAnswer(closeMarks(answer[:at]), m.layout.width-gutter, false), "\n"))))
+			want := stripChatANSI(gaps(strings.Split(renderAnswer(closeMarks(answer[:at]), m.layout.text(), false), "\n")))
+			if got != want && words([]string{got}) == words([]string{want}) && slices.ContainsFunc(strings.Split(got, "\n"), func(row string) bool { return ansi.StringWidth(row) > m.layout.text() }) {
+				continue // A long line of code stays whole once it's printed.
+			}
 			if got != want {
 				a, b := strings.Split(got, "\n"), strings.Split(want, "\n")
 				row := firstDifference(a, b)
@@ -212,15 +216,12 @@ func TestRowsKnowWhereTheyEnd(t *testing.T) {
 		lipgloss.SetColorProfile([]termenv.Profile{termenv.Ascii, termenv.TrueColor}[seed%2])
 		r := rand.New(rand.NewSource(seed))
 		text, width := sampleAnswer(r, false), 12+r.Intn(80)
-		step := chatEntry{role: "tool", detail: "read", status: agent.ToolStatusDone, content: "output"}
 		for name, b := range map[string]block{
 			"answer":  answerBlock(text, true),
 			"plain":   plain(text),
 			"message": userBlock(text),
-			"steps":   {steps: []chatEntry{step, step, {role: "thinking", content: text}, step}},
 		} {
-			show := showing{output: seed%5 == 0, thinking: seed%3 == 0}
-			all, last := b.rows(width, show), 0
+			all, last := b.lay(width, 0), 0
 			for i, row := range all {
 				if row.end == ahead || i == len(all)-1 {
 					continue
@@ -233,7 +234,7 @@ func TestRowsKnowWhereTheyEnd(t *testing.T) {
 				}
 				b.from = row.end
 				want := trimEmpty(between(all, row.end, math.MaxInt))
-				if got := trimEmpty(b.rows(width, show)); !slices.Equal(rowTexts(got), rowTexts(want)) {
+				if got := trimEmpty(b.lay(width, b.from)); !slices.Equal(rowTexts(got), rowTexts(want)) {
 					t.Fatalf("seed %d, width %d: %s after row %d of %d:\n%q\n\nwant:\n%q", seed, width, name, i, len(all), rowTexts(got), rowTexts(want))
 				}
 			}
@@ -273,7 +274,7 @@ func TestLongParagraph(t *testing.T) {
 		for _, b := range m.transcript.blocks {
 			got = append(got, b.printed...)
 		}
-		want := hang(strings.Split(renderAnswer(text, m.layout.width-gutter, true), "\n"))
+		want := strings.Split(renderAnswer(text, m.layout.text(), true), "\n")
 		if got = got[1:]; !slices.Equal(got, want) {
 			at := firstDifference(got, want)
 			t.Fatalf("seed %d, row %d:\n%s\n\nwant:\n%s", seed, at, around(got, at), around(want, at))
@@ -316,6 +317,14 @@ func stream(m *chatModel, text string, step int, check func(sofar string)) {
 	}
 }
 
+// all is the whole conversation, as the reader has it.
+func (m *transcript) all(l layout) (rows []string) {
+	for _, b := range m.blocks {
+		rows = appendWhole(rows, b, l)
+	}
+	return rows
+}
+
 func answering(t *testing.T, width, height int, wrap bool) *chatModel {
 	m := &chatModel{layout: newLayout(width, height), turn: testTurn(t), state: State{Preferences: Preferences{WordWrap: wrap}}}
 	m.transcript.size = m.layout
@@ -328,7 +337,7 @@ func (m *transcript) shown() string {
 	for _, b := range m.blocks {
 		rows = append(rows, b.printed...)
 	}
-	rows = append(append(rows, m.live.above()...), hang(m.live.lines)...)
+	rows = append(append(rows, m.aboveLive()...), m.live.lines...)
 	return strings.Trim(stripChatANSI(strings.Join(rows, "\n")), "\n")
 }
 
@@ -392,7 +401,7 @@ func TestTablesFromTokens(t *testing.T) {
 				})
 				m.transcript.flush(m.state)
 				m.transcript.print()
-				want := strings.Trim(stripChatANSI(strings.Join(hang(strings.Split(renderAnswer(source, 57, true), "\n")), "\n")), "\n")
+				want := strings.Trim(stripChatANSI(strings.Join(strings.Split(renderAnswer(source, 57, true), "\n"), "\n")), "\n")
 				if got := m.transcript.shown(); got != want {
 					t.Fatalf("step %d, %q:\n%s\n\nwant:\n%s", step, source, got, want)
 				}
@@ -412,18 +421,56 @@ func TestWindowsLineEndings(t *testing.T) {
 			})
 			m.transcript.flush(m.state)
 			m.transcript.print()
-			if got := m.transcript.shown(); got != "  apples\n  pears\n\n  plums" {
+			if got := m.transcript.shown(); got != "apples\npears\n\nplums" {
 				t.Fatalf("wrap %v, step %d: %q", wrap, step, got)
 			}
 		}
 	}
 	m := answering(t, 60, 40, true)
-	for _, text := range []string{"one\r", "\ntwo\r\n"} {
+	m.transcript.thinking = true
+	for _, text := range []string{"one\r", "\ntwo\r\n", "three\r\nfour"} {
 		m.transcript.event(agent.Event{Payload: &agent.ThinkingDelta{Thinking: text}}, m.state)
 		m.frame()
-		if got := m.transcript.shown(); strings.ContainsAny(got, "\r�") {
-			t.Fatalf("thinking: %q", got)
+	}
+	if got := m.transcript.shown(); got != "one\ntwo\nthree\nfour" {
+		t.Fatalf("thinking: %q", got)
+	}
+}
+
+// Code can start with word wrap on and end without it, or the other way around. What
+// follows is text again.
+func TestWordWrapChangesInCode(t *testing.T) {
+	for _, first := range []bool{true, false} {
+		m := answering(t, 60, 40, first)
+		seen := func(string) {}
+		stream(m, "```go\none()\n", 3, seen)
+		m.state.WordWrap = !first
+		stream(m, "two()\n", 3, seen)
+		if first {
+			stream(m, "```\n", 3, seen)
+			m.state.WordWrap = true
+			stream(m, "\nThen **text**.\n", 3, seen)
+		} else {
+			stream(m, "```\n\nThen **text**.\n", 3, seen)
 		}
+		m.transcript.flush(m.state)
+		m.transcript.print()
+		want := map[bool]string{true: "    one()\ntwo()\n```\n\nThen text.", false: "```go\none()\n    two()\n\nThen text."}[first]
+		if got := m.transcript.shown(); strings.TrimSpace(got) != strings.TrimSpace(want) {
+			t.Errorf("wrap first %v: %q, want %q", first, got, want)
+		}
+	}
+}
+
+// Drawing again only copies what's above once.
+func TestLongConversationStaysCheap(t *testing.T) {
+	m := answering(t, 80, 24, true)
+	for range 1000 {
+		m.transcript.printBlock("A paragraph of it.")
+	}
+	m.transcript.print()
+	if n := testing.AllocsPerRun(5, func() { m.transcript.above() }); n > 50 {
+		t.Fatalf("%.0f copies of 1000 paragraphs", n)
 	}
 }
 
@@ -455,7 +502,7 @@ func TestReplyInTheMiddleOfAParagraph(t *testing.T) {
 		}
 		m.transcript.flush(m.state)
 		m.frame()
-		for name, text := range map[string]string{"printed": m.transcript.shown(), "read back": stripChatANSI(strings.Join(m.transcript.all(m.layout.width), "\n"))} {
+		for name, text := range map[string]string{"printed": m.transcript.shown(), "read back": stripChatANSI(strings.Join(m.transcript.all(m.layout), "\n"))} {
 			if name == "printed" && resizes {
 				continue // Blocks forget rows that scrolled away before a resize.
 			}
@@ -479,7 +526,7 @@ func TestReplyInTheMiddleOfAList(t *testing.T) {
 	stream(m, "- c\n- d\n", 9, seen)
 	m.transcript.flush(m.state)
 	m.frame()
-	if got, want := m.transcript.shown(), "  • a\n\n  a reply\n\n  • b\n  • c\n  • d"; got != want {
+	if got, want := m.transcript.shown(), "• a\n\na reply\n\n• b\n• c\n• d"; got != want {
 		t.Fatalf("got:\n%s\n\nwant:\n%s", got, want)
 	}
 }
@@ -520,6 +567,31 @@ func TestLongAnswersStayCheap(t *testing.T) {
 		}
 		if kept > 8*max(k, 64<<10) {
 			t.Errorf("%s: keeps %d KB of 200 lines, and %d KB of 800", name, k>>10, kept>>10)
+		}
+	}
+}
+
+// What's printed of a long item or quote isn't wrapped and colored again at every update.
+func TestLongBlocksStayCheap(t *testing.T) {
+	inColor(t)
+	const lines = 400
+	for name, c := range map[string]struct{ first, line string }{
+		"one line of an item":   {"- Top ", "some **words** of it and `more` of them "},
+		"lines of an item":      {"- Top\n", "  a line that **goes** on with the item\n"},
+		"items of an item":      {"- Top\n", "  - A short item with **some** words of it\n"},
+		"paragraphs of an item": {"- Top\n\n", "  A paragraph with **some** words of it.\n\n"},
+		"lines of a quote":      {"> Top\n", "> A line of it with **some** words\n"},
+		"a quote in a quote":    {"> > Top\n", "> > A line of it with **some** words\n"},
+	} {
+		m := answering(t, 80, 24, true)
+		write := func(text string) {
+			m.transcript.event(agent.Event{Payload: &agent.MessageDelta{Content: text}}, m.state)
+			m.frame()
+			m.transcript.take()
+		}
+		write(c.first + strings.Repeat(c.line, lines) + strings.TrimRight(c.line, "\n"))
+		if n := testing.AllocsPerRun(20, func() { write("more ") }); n > 9*lines {
+			t.Errorf("%s: %.0f allocations for an update after %d lines", name, n, lines)
 		}
 	}
 }

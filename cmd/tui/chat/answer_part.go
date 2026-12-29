@@ -28,7 +28,11 @@ func (m *transcript) addPart(b mdBlock, text string, end int) {
 	a := &m.live.answer
 	if a.part == nil {
 		a.part = &answerPart{start: a.printed, printed: a.printed, flow: a.flow, goesOn: a.goesOn}
-		m.addToAnswer(block{lay: a.part.lay, part: a.part, gap: a.flow.gap(b.above)})
+		gap := a.flow.gap(b.above)
+		if a.printed > 0 {
+			gap = noRow
+		}
+		m.addToAnswer(block{lay: a.part.lay, part: a.part, gap: gap})
 		a.part.gap = m.blocks[len(m.blocks)-1].gap
 	}
 	a.part.text, a.part.end, a.printed = text, end, end
@@ -38,10 +42,13 @@ func (m *transcript) addPart(b mdBlock, text string, end int) {
 // another width, that ends in another place.
 func (m *transcript) unprint() {
 	a := &m.live.answer
-	if a.part != nil {
-		a.printed = max(a.part.start, m.blocks[len(m.blocks)-1].from)
-		a.part.end = a.printed
-		m.commit(true)
+	for _, b := range m.blocks {
+		if a.part != nil && b.part == a.part {
+			a.printed = max(a.part.start, b.from)
+			a.part.end = a.printed
+			m.commit(true)
+			return
+		}
 	}
 }
 
@@ -93,22 +100,24 @@ func (m *transcript) split() {
 	}
 }
 
-// grow returns the rows the last block got since it was printed.
-func (m *transcript) grow(i int) []string {
-	b := &m.blocks[i]
-	if b.part == nil || b.part.printed == b.part.end {
+// grow returns the rows the answer got since it was printed. Only thinking that's hidden
+// can come after it.
+func (m *transcript) grow() []string {
+	i := m.done - 1
+	for i >= 0 && m.blocks[i].lay == nil {
+		i--
+	}
+	if i < 0 || m.blocks[i].part == nil || m.blocks[i].part.printed == m.blocks[i].part.end {
 		return nil
 	}
+	b := &m.blocks[i]
 	if len(b.printed) == 0 {
 		return m.layOut(i)
 	}
-	laid := b.lay(m.size.width-gutter, b.part.printed)
-	rows := trimRight(hang(rowTexts(laid)))
+	laid := b.lay(m.size.text(), b.part.printed)
+	rows := trimRight(rowTexts(laid))
 	b.printed, b.ends = append(b.printed, rows...), append(b.ends, rowEnds(laid)...)
 	b.part.printed = b.part.end
-	if b.columns != m.size.columns {
-		b.columns = 0 // Its rows are for different windows now.
-	}
 	return rows
 }
 
