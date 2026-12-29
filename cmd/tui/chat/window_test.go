@@ -82,10 +82,9 @@ func (w *window) resize(width, height int) {
 
 // lend gives the terminal to a program that prints something.
 func (w *window) lend(prints string) {
-	w.letGo()
-	w.transcript.give()
-	fmt.Fprint(w.term, prints)
-	w.screen.begin()
+	_ = handedOff{w.chatModel, func() error { fmt.Fprint(w.term, prints); return nil }}.Run()
+	w.screen.raw() // It's the real terminal's.
+	w.screen.raw = func() {}
 }
 
 // settle is for when nothing changed for a while.
@@ -436,7 +435,7 @@ func randomSession(t *testing.T, seed int64, narrow int) (string, session) {
 				if width, height, late = to, h, r.Intn(3); w.transcript.unsure {
 					late = r.Intn(5)
 				}
-			} else if s.app == "iTerm2" && w.state.WordWrap && len(w.answers) == 1 && kind < 5 && h >= 26 && from >= 40 && 2*to >= from && !w.transcript.unsure && !w.behind && w.transcript.live.thinking.all.Len() == 0 {
+			} else if s.app == "iTerm2" && w.state.WordWrap && len(w.answers) == 1 && kind < 5 && h >= 26 && from >= 40 && 2*to >= from && !w.transcript.unsure && !w.behind && w.transcript.live.thinking.Len() == 0 {
 				return fmt.Sprintf("too much is live to go from %d to %dx%d:\n%s", from, to, h, strings.Join(w.screen.live, "\n")), s
 			}
 		}

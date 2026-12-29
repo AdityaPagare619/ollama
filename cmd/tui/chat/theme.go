@@ -3,12 +3,10 @@ package chat
 import "github.com/charmbracelet/lipgloss"
 
 const (
-	chatAnsiRed         = "1"
-	chatAnsiGreen       = "2"
-	chatAnsiYellow      = "3"
-	chatAnsiBlue        = "4"
-	chatAnsiCyan        = "6"
-	chatAnsiBrightBlack = "8"
+	chatAnsiRed    = "1"
+	chatAnsiGreen  = "2"
+	chatAnsiYellow = "3"
+	chatAnsiBlue   = "4"
 )
 
 var (

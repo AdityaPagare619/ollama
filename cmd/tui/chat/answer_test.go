@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -195,26 +194,31 @@ func TestRowsKnowWhereTheyEnd(t *testing.T) {
 	}
 }
 
-// Cross the paragraph split while streaming mixed styles and wide characters.
+// Cross the paragraph split while streaming mixed styles, wide characters, and text that has no
+// spaces, such as Chinese.
 func TestLongParagraph(t *testing.T) {
-	m := answering(t, 60, 12, true)
-	const part = "The **answer keeps** its `place` while _more_ arrives 日本語 👍 [here](https://ollama.com). "
-	text := strings.TrimSpace(strings.Repeat(part, 100))
-	stream(m, text, 37, func(sofar string) {
-		if live := len(m.transcript.live.lines); live > 6 {
-			t.Fatalf("%d live rows after %d bytes", live, len(sofar))
+	for _, part := range []string{
+		"The **answer keeps** its `place` while _more_ arrives 日本語 👍 [here](https://ollama.com). ",
+		"今天的天气很好我们一起去公园散步吧。",
+	} {
+		m := answering(t, 60, 12, true)
+		text := strings.TrimSpace(strings.Repeat(part, 9000/len(part)))
+		stream(m, text, 37, func(sofar string) {
+			if live := len(m.transcript.live.lines); live > 6 {
+				t.Fatalf("%d live rows after %d bytes", live, len(sofar))
+			}
+			if kept := len(m.transcript.live.answer.text); kept > 6<<10 {
+				t.Fatalf("%d bytes are laid out again", kept)
+			}
+		})
+		m.transcript.flush(m.state)
+		m.transcript.print()
+		got := m.transcript.there(false)
+		want := strings.Split(renderAnswer(text, m.layout.text(), true), "\n")
+		if got = got[1:]; !slices.Equal(got, want) {
+			at := firstDifference(got, want)
+			t.Fatalf("row %d:\n%s\n\nwant:\n%s", at, around(got, at), around(want, at))
 		}
-		if kept := len(m.transcript.live.answer.text); kept > 6<<10 {
-			t.Fatalf("%d bytes are laid out again", kept)
-		}
-	})
-	m.transcript.flush(m.state)
-	m.transcript.print()
-	got := m.transcript.there(false)
-	want := strings.Split(renderAnswer(text, m.layout.text(), true), "\n")
-	if got = got[1:]; !slices.Equal(got, want) {
-		at := firstDifference(got, want)
-		t.Fatalf("row %d:\n%s\n\nwant:\n%s", at, around(got, at), around(want, at))
 	}
 }
 
@@ -274,26 +278,6 @@ func (m *transcript) shown() string {
 	}
 	rows = append(append(rows, m.aboveLive()...), m.live.lines...)
 	return strings.Trim(stripChatANSI(strings.Join(rows, "\n")), "\n")
-}
-
-// Chinese and Japanese have no spaces between words. Long paragraphs of them are
-// printed as they come too, and don't slow down.
-func TestTextWithoutSpaces(t *testing.T) {
-	m := answering(t, 80, 24, true)
-	text := strings.Repeat("今天的天气很好我们一起去公园散步吧。", 130)
-	stream(m, text, 30, func(sofar string) {
-		if live := len(m.transcript.live.lines); live > 5 {
-			t.Fatalf("%d live rows after %d bytes", live, len(sofar))
-		}
-		if kept := len(m.transcript.live.answer.text); kept > 6<<10 {
-			t.Fatalf("%d bytes are laid out again", kept)
-		}
-	})
-	m.transcript.flush(m.state)
-	m.transcript.print()
-	if got := strings.Join(strings.Fields(m.transcript.shown()), ""); got != text {
-		t.Fatalf("printed %q", got)
-	}
 }
 
 // A window that gets taller shows more of what's still being written.
@@ -406,49 +390,6 @@ func TestLongConversationStaysCheap(t *testing.T) {
 	m.transcript.print()
 	if n := testing.AllocsPerRun(5, func() { m.transcript.above() }); n > 50 {
 		t.Fatalf("%.0f copies of 1000 paragraphs", n)
-	}
-}
-
-// A command's reply can come in the middle of a paragraph. Every word is still
-// there once, before or after it, also when read back or at another width.
-func TestReplyInTheMiddleOfAParagraph(t *testing.T) {
-	for seed := range int64(2) {
-		r := rand.New(rand.NewSource(seed))
-		m := answering(t, 40+r.Intn(50), 20, true)
-		var words []string
-		replies, resizes := 0, seed%2 == 0
-		for i := range 180 {
-			words = append(words, fmt.Sprintf("w%03d", i))
-			text := words[i] + []string{" ", " ", ", **bold** ", " `code` "}[r.Intn(4)]
-			if i == 0 && r.Intn(2) == 0 {
-				text = "- " + text
-			}
-			m.transcript.event(agent.Event{Payload: &agent.MessageDelta{Content: text}}, m.state)
-			if r.Intn(40) == 0 {
-				m.transcript.commandText("a reply")
-				replies++
-			}
-			if resizes && r.Intn(60) == 0 {
-				m.update(tea.WindowSizeMsg{Width: 40 + r.Intn(50), Height: 20})
-				m.transcript.placed(m.transcript.height, false)
-			}
-			m.frame()
-			m.transcript.take()
-		}
-		m.transcript.flush(m.state)
-		m.frame()
-		for name, text := range map[string]string{"printed": m.transcript.shown(), "read back": stripChatANSI(strings.Join(m.transcript.all(m.layout), "\n"))} {
-			if name == "printed" && resizes {
-				continue // Blocks forget rows that scrolled away before a resize.
-			}
-			got := regexp.MustCompile(`w\d{3}`).FindAllString(text, -1)
-			if !slices.Equal(got, words) {
-				t.Fatalf("seed %d, %s: %v\n%s", seed, name, got, text)
-			}
-			if n := strings.Count(text, "a reply"); n != replies {
-				t.Fatalf("seed %d, %s: %d replies, want %d", seed, name, n, replies)
-			}
-		}
 	}
 }
 

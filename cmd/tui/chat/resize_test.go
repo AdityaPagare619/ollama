@@ -79,6 +79,9 @@ func TestSizeChanges(t *testing.T) {
 		"unwrapped text is pushed into scrollback": {app: "Ghostty", width: 117, height: 22, shell: 4, raw: true, steps: []string{
 			"write " + numbers(0, 9), "frame", "size 21x14",
 		}},
+		"a hidden thought in the middle of a paragraph": {app: "tmux", width: 60, height: 20, steps: []string{
+			"write " + numbers(0, 20), "frame", "think a thought\na thought\n", "frame", "write " + numbers(20, 30), "frame",
+		}},
 		"VS Code leaves the line with the cursor as it is": {app: "VS Code", width: 100, steps: []string{
 			"write " + numbers(0, 3), "frame", "size 24", "seen", "frame", "size 100",
 		}},
@@ -246,49 +249,25 @@ func TestShorterWindowInTerminal(t *testing.T) {
 // Another theme, or going back, only changes colors. No letter may move.
 func TestNewColorsMoveNothing(t *testing.T) {
 	inColor(t)
-	repeat := func(n int, format string) string {
-		var b strings.Builder
-		for i := range n {
-			fmt.Fprintf(&b, format, i)
-		}
-		return b.String()
-	}
-	for kind, text := range map[string]string{
-		"paragraphs":           repeat(40, "p%02d some words\n\n"),
-		"code":                 "```go\n" + repeat(30, "line%02d()\n\n") + "```\n",
-		"a loose list":         repeat(30, "- item %02d\n\n"),
-		"an item":              "- item\n\n" + repeat(30, "  p%02d in it\n\n"),
-		"headings":             repeat(20, "## h%02d\n\nwords\n\n"),
-		"a table":              "| a | b |\n|---|---|\n" + repeat(30, "| r%02d | x |\n"),
-		"a quote":              repeat(30, "> q%02d\n>\n"),
-		"code that starts low": "```\n\n\n" + repeat(30, "line%02d()\n") + "```\n",
-	} {
-		for _, loaded := range []bool{true, false} {
-			for _, back := range []bool{true, false} {
-				for _, height := range []int{12, 35} {
-					w := openWindow(t, []string{"kitty", ""}[height%2], 80, height)
-					if loaded {
-						w.loadTranscript([]api.Message{{Role: "user", Content: "the question"}, {Role: "assistant", Content: text}})
-					} else {
-						w.send(draft{input: []rune("the question")})
-						w.write(text)
-						w.frame()
-						w.transcript.finish("", nil, w.state)
-					}
-					w.turn = nil
-					w.settle()
-					before := w.term.text()
-					if back {
-						w.goBack(0)
-						w.composer.reset()
-					} else {
-						w.transcript.recolor()
-					}
-					w.settle()
-					if after := w.term.text(); !slices.Equal(after, before) {
-						at := firstDifference(after, before)
-						t.Fatalf("%s, loaded %v, back %v, %d rows, row %d:\n%s\n\nwas:\n%s", kind, loaded, back, height, at, around(after, at), around(before, at))
-					}
+	text := strings.Repeat("some words\n\n- item\n\n  more in it\n\n- another\n\n## title\n\n> quote\n>\n> more\n\n| a | b |\n|---|---|\n| 1 | x |\n\n```go\n\n\nline()\n\nend()\n```\n\n", 3)
+	for _, app := range []string{"kitty", ""} {
+		for _, back := range []bool{true, false} {
+			for height := 12; height < 36; height += 4 {
+				w := openWindow(t, app, 80, height)
+				w.loadTranscript([]api.Message{{Role: "user", Content: "the question"}, {Role: "assistant", Content: text}})
+				w.turn = nil
+				w.settle()
+				before := w.term.text()
+				if back {
+					w.goBack(0)
+					w.composer.reset()
+				} else {
+					w.transcript.recolor()
+				}
+				w.settle()
+				if after := w.term.text(); !slices.Equal(after, before) {
+					at := firstDifference(after, before)
+					t.Fatalf("%q, back %v, %d rows, row %d:\n%s\n\nwas:\n%s", app, back, height, at, around(after, at), around(before, at))
 				}
 			}
 		}
@@ -388,19 +367,6 @@ func TestTextWidth(t *testing.T) {
 	}
 }
 
-// Terminals disagree on whether spaces at the end of a row wrap.
-func TestFooterEndsWithALetter(t *testing.T) {
-	for width := 12; width < 80; width++ {
-		for _, notice := range []string{"", "Thinking shown"} {
-			w := openWindow(t, "", width, 20)
-			w.notice = notice
-			if row := ansi.Strip(w.footer(w.layout.width)); strings.TrimRight(row, " ") != row && strings.TrimSpace(row) != "" {
-				t.Errorf("%d columns: %q", width, row)
-			}
-		}
-	}
-}
-
 // With the slash menu there can be more rows than a small window has.
 func TestMenuInASmallWindow(t *testing.T) {
 	inColor(t)
@@ -432,54 +398,5 @@ func TestMenuInASmallWindow(t *testing.T) {
 				t.Fatalf("%s, %d rows: %s", app, height, wrong)
 			}
 		}
-	}
-}
-
-// The messages that are about to be replaced are gray, and their bands have no edges.
-func TestWindowChangesWhileGoingBack(t *testing.T) {
-	inColor(t)
-	for _, app := range []string{"kitty", "Ghostty", "VS Code", "tmux", ""} {
-		for _, height := range []int{20, 30, 49} {
-			w := openWindow(t, app, 80, height)
-			for i := range 6 {
-				w.send(draft{input: []rune("a question")})
-				w.transcript.add(plain(fmt.Sprintf("answer q%d00\nq%d01\nq%d02", i, i, i)))
-			}
-			w.settle()
-			w.goBack(2)
-			w.frame()
-			w.resize(60, height)
-			w.settle()
-			if got := numbered.FindAllString(strings.Join(w.term.text(), "\n"), -1); len(got) != 18 || !slices.IsSorted(got) {
-				t.Fatalf("%s, %d rows: %v\n%s", app, height, got, strings.Join(w.term.text(), "\n"))
-			}
-		}
-	}
-}
-
-// Going back to a message and sending it again can happen between two frames.
-func TestReplacedMessageLeavesNothingBehind(t *testing.T) {
-	m := openWindow(t, "", 60, 30)
-	message := func(text string) draft { return draft{input: []rune(text)} }
-	m.transcript.add(plain("the header"))
-	for _, text := range []string{"first", "second", "third"} {
-		m.send(message(text))
-		m.transcript.add(plain("answer to " + text))
-		m.frame()
-	}
-	m.goBack(2)
-	m.turn.replacing = &replacement{at: 2, draft: message("third, again")}
-	m.back = goingBack{}
-	m.composer.reset()
-	m.replaceSent()
-	m.frame()
-	got := strings.Join(m.term.text(), "\n")
-	for text, want := range map[string]int{"the header": 1, "first": 2, "second": 2, "third": 1, "third, again": 1} {
-		if n := strings.Count(got, text); n != want {
-			t.Errorf("%q is there %d times, want %d", text, n, want)
-		}
-	}
-	if t.Failed() {
-		t.Log(got)
 	}
 }

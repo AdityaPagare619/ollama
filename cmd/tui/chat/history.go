@@ -56,7 +56,7 @@ func (m *transcript) layOutReader(l layout) {
 		r.lines = appendWhole(r.lines, b, l)
 	}
 	now := block{full: func(width int) []string { return m.now(width) }}
-	if m.live.thinking.all.Len() > 0 {
+	if m.live.thinking.Len() > 0 {
 		now.gap = m.aboveThought()
 	} else if m.live.answer.part != nil {
 		now.gap = noRow
@@ -72,9 +72,7 @@ func (m *transcript) layOutReader(l layout) {
 // now is what isn't finished yet.
 func (m *transcript) now(width int) (rows []string) {
 	live := &m.live
-	if live.thinking.all.Len() > 0 {
-		rows = append(rows, live.thinking.lines(width, math.MaxInt)...)
-	}
+	rows = m.liveThought(width)
 	if live.answer.all.Len() > 0 {
 		if len(rows) > 0 {
 			rows = append(rows, "")

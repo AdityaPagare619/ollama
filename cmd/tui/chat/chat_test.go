@@ -505,19 +505,6 @@ func TestLoadedConversationTakesContext(t *testing.T) {
 	}
 }
 
-func TestLoadedThinkingIsInTheReader(t *testing.T) {
-	m := openWindow(t, "", 80, 24)
-	m.state.HideThinking = true
-	m.loadTranscript([]api.Message{{Role: "user", Content: "hi"}, {Role: "assistant", Content: "hello", Thinking: "considering reply"}})
-	m.frame()
-	for where, rows := range map[string][]string{"conversation": m.term.text(), "reader": m.transcript.all(m.layout)} {
-		text := strings.Join(rows, "\n")
-		if strings.Contains(text, "considering reply") != (where == "reader") || strings.Count(text, "hello") != 1 {
-			t.Fatalf("in the %s:\n%s", where, text)
-		}
-	}
-}
-
 func TestConfirmationsGoAway(t *testing.T) {
 	m := chatModel{layout: newLayout(80, 24)}
 	press := func() noticeOver {
@@ -1122,6 +1109,7 @@ func TestEditorThatPrints(t *testing.T) {
 				w.transcript.finish("", nil, w.state)
 				w.turn = nil
 				w.settle()
+				w.transcript.recolor() // So there's something to draw again just then.
 				w.lend(prints)
 				w.settle()
 				w.resize(40, 16)

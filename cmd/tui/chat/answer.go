@@ -502,60 +502,43 @@ func (a *liveAnswer) codeRows(width int) (rows []rowAt) {
 // isFence reports whether a line starts or ends a block of code.
 func isFence(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "```") }
 
-// liveThoughts is thinking while it's written. If it shows, only its last line is live.
-type liveThoughts struct {
-	all   strings.Builder // what isn't printed yet
-	rows  []string        // of the lines that are complete
-	read  int
-	width int
-}
-
-func (t *liveThoughts) lines(width, limit int) []string {
-	if width != t.width {
-		t.rows, t.read, t.width = nil, 0, width
-	}
-	text := t.all.String()
-	for {
-		line, _, whole := strings.Cut(text[t.read:], "\n")
-		read := len(line) + 1
-		if !whole {
-			return trimBlank(slices.Concat(t.rows[max(0, len(t.rows)-limit):], wrapThought(line, width)))
-		}
-		if strings.TrimSpace(line) != "" || len(t.rows) > 0 {
-			t.rows = append(t.rows, wrapThought(line, width)...)
-		}
-		t.read += read
-	}
-}
-
 // addThinking goes on with a thought, or starts one.
 func (m *transcript) addThinking(text string) {
-	t := &m.live.thinking
-	if t.all.Len() == 0 && !m.afterThought() {
+	if m.live.thinking.Len() == 0 && !m.afterThought() {
 		text = strings.TrimLeft(text, " \t\r\n")
 	}
-	t.all.WriteString(text)
+	m.live.thinking.WriteString(text)
 }
 
-// commitThoughts prints the lines that are complete. Empty ones wait for what follows them.
+// commitThoughts prints the lines that are complete. Empty ones wait for what follows them, and
+// hidden ones for the end of an answer they came in the middle of.
 func (m *transcript) commitThoughts() {
-	text := m.live.thinking.all.String()
+	text := m.live.thinking.String()
 	done := strings.TrimRight(text[:strings.LastIndexByte(text, '\n')+1], " \t\r\n")
-	if done == "" || !m.thinking {
+	if done == "" || !m.thinking && m.live.answer.begun {
 		return
 	}
 	m.addThought(done)
 	_, rest, _ := strings.Cut(text[len(done):], "\n")
-	m.live.thinking = liveThoughts{}
-	m.live.thinking.all.WriteString(rest)
+	m.live.thinking.Reset()
+	m.live.thinking.WriteString(rest)
+}
+
+// liveThought is the line of thinking that's still being written.
+func (m *transcript) liveThought(width int) []string {
+	_, line := blankLines(strings.TrimRight(m.live.thinking.String(), " \t\r\n"))
+	if line == "" {
+		return nil
+	}
+	return wrapThought(line, width)
 }
 
 // think prints the rest of the thinking once it's done.
 func (m *transcript) think() {
-	if text := m.live.thinking.all.String(); strings.TrimSpace(text) != "" {
+	if text := m.live.thinking.String(); strings.TrimSpace(text) != "" {
 		m.addThought(text)
 	}
-	m.live.thinking = liveThoughts{}
+	m.live.thinking.Reset()
 }
 
 func (m *transcript) addThought(text string) {
@@ -578,7 +561,7 @@ func (m *transcript) aboveThought() gap {
 	if !m.afterThought() {
 		return oneRow
 	}
-	blank, _ := blankLines(m.live.thinking.all.String())
+	blank, _ := blankLines(m.live.thinking.String())
 	return gap(blank - 1)
 }
 

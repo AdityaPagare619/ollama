@@ -55,8 +55,8 @@ type liveResponse struct {
 	word       string     // the one that shows, unless words came last
 	doing      string     // the one that's true now, and since when
 	doingSince time.Time
-	reading    int // new tokens in the request, until the model starts to answer
-	thinking   liveThoughts
+	reading    int             // new tokens in the request, until the model starts to answer
+	thinking   strings.Builder // what isn't printed yet
 	answer     liveAnswer
 	apart      bool      // something else was printed in the middle of it
 	since      time.Time // the last words, or when the word that shows began
@@ -163,7 +163,6 @@ func (m *transcript) finish(text string, err error, s State) {
 func (m *transcript) recolor() {
 	m.faded = true
 	m.live.answer.table, m.live.answer.laid = nil, laidOut{}
-	m.live.thinking.rows, m.live.thinking.read = nil, 0
 	m.reader.again()
 }
 
@@ -171,8 +170,8 @@ func (m *transcript) recolor() {
 func (m *transcript) reflow() {
 	width, limit := m.size.text(), m.size.height
 	m.live.lines, m.live.ends = nil, nil
-	if m.live.thinking.all.Len() > 0 && m.thinking {
-		m.live.lines = m.live.thinking.lines(width, limit)
+	if m.thinking {
+		m.live.lines = m.liveThought(width)
 	}
 	if m.live.answer.begun {
 		rows := m.live.answer.rows(width, limit)
@@ -357,7 +356,7 @@ func (m *transcript) aboveLive() []string {
 			}
 		}
 	}
-	if m.thinking && live.thinking.all.Len() > 0 && len(live.lines) > 0 {
+	if m.thinking && live.thinking.Len() > 0 && len(live.lines) > 0 {
 		return m.aboveThought().rows()
 	}
 	if live.apart {

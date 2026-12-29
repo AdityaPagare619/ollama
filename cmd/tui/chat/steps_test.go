@@ -472,9 +472,14 @@ func TestThinkingLineByLine(t *testing.T) {
 
 // The lines of a thought stay together, in the reader too, unless something comes between them.
 func TestThoughtInPieces(t *testing.T) {
+	inColor(t)
 	w := openWindow(t, "tmux", 60, 24)
 	w.transcript.thinking = true
 	w.loadTranscript([]api.Message{{Role: "user", Content: "hi"}})
+	w.settle()
+	if text := strings.Join(w.term.text(), "\n"); !strings.Contains(text, ">>> hi\n\nLoading writer…\n\n>>>\n") {
+		t.Fatalf("before any of it:\n%s", text)
+	}
 	for _, step := range []struct{ text, want string }{
 		{" one\ntwo", ">>> hi\n\none\ntwo\n"},
 		{"\n\n  three", ">>> hi\n\none\ntwo\n\n  three\n"},
