@@ -1056,24 +1056,6 @@ func TestClaudeDesktopRunRestartsRunningAppWhenConfirmed(t *testing.T) {
 	}
 }
 
-func TestOpenClaudeDesktop(t *testing.T) {
-	setTestHome(t, t.TempDir())
-	withClaudeDesktopPlatform(t, "darwin")
-	openCalls := 0
-	withClaudeDesktopProcessHooks(t,
-		func() bool { return false },
-		func() error { t.Fatal("opening Claude should not quit it"); return nil },
-		func() error { openCalls++; return nil },
-	)
-
-	if err := OpenClaudeDesktop(); err != nil {
-		t.Fatalf("OpenClaudeDesktop returned error: %v", err)
-	}
-	if openCalls != 1 {
-		t.Fatalf("open calls = %d, want 1", openCalls)
-	}
-}
-
 func TestClaudeDesktopRunRejectsExtraArgs(t *testing.T) {
 	withClaudeDesktopPlatform(t, "darwin")
 	err := (&ClaudeDesktop{}).Run("qwen3.5", nil, []string{"--foo"})

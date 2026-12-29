@@ -919,28 +919,10 @@ func waitForClaudeDesktopExit(ctx context.Context) error {
 	}
 }
 
-// ClaudeDesktopRunning reports whether Claude Desktop is open.
-func ClaudeDesktopRunning() bool {
-	running, _ := claudeDesktopIsRunning(context.Background())
-	return running
-}
-
 // Running reports whether Claude Desktop is currently open.
 func (c *ClaudeDesktop) Running() bool {
-	return ClaudeDesktopRunning()
-}
-
-// OpenClaudeDesktop brings the installed Claude Desktop app to the foreground.
-func OpenClaudeDesktop() error {
-	if err := claudeDesktopSupported(); err != nil {
-		return err
-	}
-	return claudeDesktopOpenApp()
-}
-
-// Open launches or foregrounds Claude Desktop.
-func (c *ClaudeDesktop) Open() error {
-	return OpenClaudeDesktop()
+	running, _ := claudeDesktopIsRunning(context.Background())
+	return running
 }
 
 func defaultClaudeDesktopRunning(ctx context.Context) (bool, error) {
