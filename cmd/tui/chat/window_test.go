@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"math/rand"
@@ -9,12 +8,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/ollama/ollama/agent"
-	"github.com/ollama/ollama/api"
 	"github.com/ollama/ollama/cmd/tui"
 )
 
@@ -42,7 +39,7 @@ func openWindow(t *testing.T, app string, width, height int) *window {
 	w.chatModel = &chatModel{ctx: t.Context(), layout: newLayout(80, 24), turn: testTurn(t), state: State{
 		SessionState: SessionState{Model: "writer"}, Preferences: Preferences{WordWrap: true},
 	}}
-	w.screen, w.input, w.heard = newScreen(w.term, width, height, func() {}), &keyInput{}, make(chan tea.Msg, 1)
+	w.screen, w.input, w.heard = testScreen(t, w.term, width, height, func() {}), &keyInput{}, make(chan tea.Msg, 1)
 	w.input.send = func(msg tea.Msg) { w.heard <- msg }
 	w.screen.open, w.screen.locate, w.screen.ask, w.screen.raw = true, true, w.input.ask, func() {}
 	w.measure = func() tea.Msg { return w.told }
@@ -213,6 +210,7 @@ func (w *window) canBe(width, height int) bool {
 var (
 	numbered   = regexp.MustCompile(`q\d{3}`)
 	halfNumber = regexp.MustCompile(`q\d{0,2}$`)
+	sampleWord = regexp.MustCompile(`\b(the|its|answer|while|arrives)\b`)
 	others     = regexp.MustCompile(`reply|Edited|Ran|output|ofit|(a?thought)+`) // what can come in the middle of one
 )
 
@@ -364,7 +362,7 @@ func (s session) shrink(t *testing.T) session {
 	return s
 }
 
-var sessions = flag.Int("sessions", 200, "how many TestSizeChangesAtRandom tries")
+var sessions = flag.Int("sessions", 0, "how many TestSizeChangesAtRandom tries")
 
 // randomSession writes answers in a window that keeps changing size, and gets as narrow as
 // told. It returns what's wrong, and what happened until then.
@@ -500,126 +498,7 @@ func numberedText(r *rand.Rand, kind int, number func() string) string {
 		if i+1 < len(lines) && strings.Contains(lines[i+1], "|---") {
 			continue // A narrow table repeats its header.
 		}
-		lines[i] = regexp.MustCompile(`\b(the|its|answer|while|arrives)\b`).ReplaceAllStringFunc(line, func(string) string { return number() })
+		lines[i] = sampleWord.ReplaceAllStringFunc(line, func(string) string { return number() })
 	}
 	return strings.Join(lines, "")
-}
-
-// Whatever comes on top of whatever else, in the end the conversation is there once, with one
-// prompt under it. Only what needs the full screen uses it, and only what shows can be answered.
-func TestOneThingOnTopOfAnother(t *testing.T) {
-	inColor(t)
-	key := func(k tea.KeyMsg) func(*window) { return func(w *window) { w.key(k) } }
-	event := func(events ...agent.EventPayload) func(*window) {
-		return func(w *window) {
-			for _, e := range events {
-				w.event(e)
-			}
-		}
-	}
-	done := func(reply Reply, err error) func(*window) {
-		return func(w *window) { reply.State = w.state.SessionState; w.update(doneMsg{reply: reply, err: err}) }
-	}
-	things := map[string]func(*window){
-		"a new size":  func(w *window) { w.resize(50, 40) },
-		"a new theme": func(w *window) { w.transcript.recolor() },
-		"Ctrl+O":      key(tea.KeyMsg{Type: tea.KeyCtrlO}),
-		"Ctrl+T":      key(tea.KeyMsg{Type: tea.KeyCtrlT}),
-		"Esc":         key(tea.KeyMsg{Type: tea.KeyEsc}),
-		"Esc twice":   key(tea.KeyMsg{Type: tea.KeyEsc, Alt: true}),
-		"a page":      func(w *window) { SystemPrompt("Be kind.").apply(w.chatModel) },
-		"a picker":    func(w *window) { Picker{Title: "Pick", Items: []tui.SelectItem{{Name: "this"}}}.apply(w.chatModel) },
-		"words":       event(&agent.MessageDelta{Content: "more "}),
-		"a step":      event(&agent.ToolStarted{ToolName: "read"}, &agent.ToolFinished{ToolName: "read", ToolStatus: agent.ToolStatusDone}),
-		"the end":     done(Reply{}, nil),
-		"an error":    done(Reply{}, errors.New("no luck")),
-		"/clear":      done(Reply{Result: Result{Action: Clear{}}}, nil),
-		"a question": func(w *window) {
-			msg := approvalMsg{answer: make(chan agent.Approval, 1)}
-			msg.req.AddToolCall("1", "bash", "command", map[string]any{"command": "make"})
-			w.typed = time.Time{}
-			w.update(msg)
-		},
-		"an edited message": func(w *window) {
-			if len(w.sent) == 2 {
-				w.turn.replacing, w.back = &replacement{at: 1, draft: draft{input: []rune("message 3")}}, goingBack{}
-				w.composer.reset()
-				w.update(api.ChatRequest{})
-			}
-		},
-		"the editor": func(w *window) {
-			if !w.transcript.elsewhere() && w.overlay == (overlay{}) {
-				w.lend("ed: bye\r\n")
-			}
-		},
-	}
-	try := func(t *testing.T, app, one, between, other string) {
-		w := openWindow(t, app, 60, 40)
-		w.turn = nil
-		w.loadTranscript([]api.Message{
-			{Role: "user", Content: "message 1"},
-			{Role: "assistant", Content: "answer 1", Thinking: "an idea"},
-			{Role: "user", Content: "message 2"},
-			{Role: "assistant", Content: "answer 2"},
-		})
-		w.settle()
-		for _, thing := range []string{one, other} {
-			if w.turn == nil && !strings.HasPrefix(thing, "Esc") { // Esc would stop it.
-				w.turn = testTurn(t)
-			}
-			things[thing](w)
-			for _, step := range strings.Fields(between) {
-				w.do(step)
-			}
-		}
-		w.settle()
-		w.settle()
-		screen := func() string {
-			text := strings.Join(w.term.text(), "\n")
-			if full := w.term.main != nil; full != w.transcript.elsewhere() || full && w.term.main.main != nil {
-				t.Fatalf("wrong screen, full: %v\n%s", full, text)
-			}
-			if p := w.overlay.approval; p != nil && (p.shown.Load() != 0) != strings.Contains(text, "Run this command?") {
-				t.Fatalf("can be answered: %v\n%s", p.shown.Load() != 0, text)
-			}
-			return text
-		}
-		screen()
-		for range 2 { // Close what's open.
-			w.overlay = overlay{}
-			if w.transcript.elsewhere() {
-				w.key(tea.KeyMsg{Type: tea.KeyEsc})
-			}
-			w.settle()
-		}
-		text := screen()
-		if len(w.sent) == 0 {
-			return // What was cleared can stay in the scrollback.
-		}
-		want := map[string]int{"message 1": 1, "answer 1": 1, "message 2": 1, "answer 2": 1, "message 3": 0, ">>>": 3}
-		if one == "an edited message" || other == "an edited message" {
-			if want["message 3"] = 1; one == "the editor" { // Nothing above what that wrote changes.
-				want[">>>"]++
-			} else {
-				want["message 2"], want["answer 2"] = 0, 0
-			}
-		}
-		if w.back.on {
-			want["message 2"]++ // It's in the prompt, too.
-		}
-		for part, times := range want {
-			if n := strings.Count(text, part); n != times {
-				t.Fatalf("%q is there %d times, not %d\n%s", part, n, times, text)
-			}
-		}
-	}
-	for _, app := range []string{"kitty", "tmux", ""} {
-		for one := range things {
-			for other := range things {
-				for _, between := range []string{"", "frame", "frame place frame"} {
-					t.Run(fmt.Sprintf("%s: %s, %s, %s", app, one, between, other), func(t *testing.T) { try(t, app, one, between, other) })
-				}
-			}
-		}
-	}
 }

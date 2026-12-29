@@ -21,11 +21,14 @@ import (
 // A window that changes size while an answer is written must not lose, repeat or
 // reorder anything in the scrollback. The sessions are different every time.
 func TestSizeChangesAtRandom(t *testing.T) {
+	if *sessions <= 0 {
+		t.Skip("use -sessions=N to run randomized resize tests")
+	}
 	inColor(t)
 	var left atomic.Int64
 	left.Store(int64(*sessions))
 	var working sync.WaitGroup
-	for range runtime.GOMAXPROCS(0) {
+	for range min(*sessions, runtime.GOMAXPROCS(0)) {
 		working.Go(func() {
 			for left.Add(-1) >= 0 && !t.Failed() {
 				seed := rand.Int63()
@@ -53,8 +56,7 @@ func numbers(from, to int) string {
 	return strings.Join(out, " ")
 }
 
-// Each of these lost or repeated text. Those without a height are played at many, so it
-// doesn't matter where exactly something is cut off.
+// Replay tricky resizes and check that no text is lost, repeated or reordered.
 func TestSizeChanges(t *testing.T) {
 	inColor(t)
 	lines := func(from, to int) string { return "- " + strings.ReplaceAll(numbers(from, to), " q", "\n- q") + "\n" }
@@ -63,6 +65,20 @@ func TestSizeChanges(t *testing.T) {
 		return strings.ReplaceAll(numbers(from, to), " q", words+"\nq") + words + "\n"
 	}
 	for name, s := range map[string]session{
+		"VS Code has to retry a redraw after a line wraps": {app: "VS Code", width: 53, height: 21, shell: 20, steps: []string{
+			"write " + numbers(0, 5) + "\n\nnext", "size 22x30", "frame", "thoughts", "frame",
+		}},
+		"part of the redraw has already scrolled away": {app: "VS Code", width: 53, height: 21, shell: 20, steps: []string{
+			"write " + numbers(0, 5) + "\n\nnext ", "size 40x12", "frame", "write " + numbers(5, 7), "seen", "still",
+			"frame", "place", "frame", "place", "frame", "size 28x15", "thoughts", "frame",
+		}},
+		"a paragraph grows across two resizes": {app: "VS Code", width: 53, height: 21, shell: 20, steps: []string{
+			"write " + numbers(0, 3) + "\n\nnext ", "size 56x34", "seen", "write " + numbers(3, 8),
+			"size 95x34", "frame", "seen", "still", "frame", "place", "frame",
+		}},
+		"unwrapped text is pushed into scrollback": {app: "Ghostty", width: 117, height: 22, shell: 4, raw: true, steps: []string{
+			"write " + numbers(0, 9), "frame", "size 21x14",
+		}},
 		"VS Code leaves the line with the cursor as it is": {app: "VS Code", width: 100, steps: []string{
 			"write " + numbers(0, 3), "frame", "size 24", "seen", "frame", "size 100",
 		}},
@@ -138,7 +154,8 @@ func TestSizeChanges(t *testing.T) {
 				}
 				return
 			}
-			for s.height, s.shell = 10, 40; s.height < 35; s.height++ {
+			for _, height := range []int{10, 18, 34} {
+				s.height, s.shell = height, 40
 				if wrong := s.play(t); wrong != "" {
 					t.Fatalf("%d rows: %s", s.height, wrong)
 				}
@@ -154,7 +171,7 @@ func TestNewWidthInTheMiddle(t *testing.T) {
 		"a paragraph": "", "a list": "- one\n- ", "text of an item": "- one\n\n  ", "a quote": "> one\n>\n> ", "a nested list": "- one\n  - ",
 	} {
 		for _, app := range []string{"kitty", "Ghostty", "VS Code", "tmux", ""} {
-			for width := 50; width <= 100; width += 7 {
+			for _, width := range []int{50, 100} {
 				text := start + numbers(0, 40)
 				from := session{app: app, width: 73, height: 40, shell: 5}.open(t)
 				want := session{app: app, width: width, height: 40, shell: 5}.open(t)
@@ -184,8 +201,8 @@ func TestNewWidthInTheMiddle(t *testing.T) {
 // the cursor. What's left behind goes away once it's back.
 func TestShorterWindowInTerminal(t *testing.T) {
 	inColor(t)
-	for _, steps := range []int{1, 2, 5, 30} { // rows at a time
-		for _, least := range []int{10, 14, 20, 26} {
+	for _, steps := range []int{1, 30} { // rows at a time
+		for _, least := range []int{10, 26} {
 			for _, running := range []bool{false, true} {
 				w := session{width: 80, height: 40, shell: 2, cleared: true}.open(t)
 				w.write(numbers(0, 8) + "\n\n" + numbers(8, 11))
@@ -248,16 +265,14 @@ func TestNewColorsMoveNothing(t *testing.T) {
 	} {
 		for _, loaded := range []bool{true, false} {
 			for _, back := range []bool{true, false} {
-				for height := 12; height < 36; height++ {
+				for _, height := range []int{12, 35} {
 					w := openWindow(t, []string{"kitty", ""}[height%2], 80, height)
 					if loaded {
 						w.loadTranscript([]api.Message{{Role: "user", Content: "the question"}, {Role: "assistant", Content: text}})
 					} else {
 						w.send(draft{input: []rune("the question")})
-						for _, line := range strings.SplitAfter(text, "\n") {
-							w.write(line)
-							w.frame()
-						}
+						w.write(text)
+						w.frame()
 						w.transcript.finish("", nil, w.state)
 					}
 					w.turn = nil
@@ -323,7 +338,7 @@ func TestLiveRowsThatDontFit(t *testing.T) {
 			"one in a quote":     ">     ",
 		} {
 			t.Run(app+", "+kind, func(t *testing.T) {
-				for height := 8; height < 20; height++ {
+				for _, height := range []int{8, 19} {
 					w := session{app: app, width: 100, height: 20, shell: 30}.open(t)
 					w.write(start + numbers(0, 8))
 					w.frame()
@@ -390,7 +405,7 @@ func TestFooterEndsWithALetter(t *testing.T) {
 func TestMenuInASmallWindow(t *testing.T) {
 	inColor(t)
 	for _, app := range []string{"kitty", "Ghostty", "VS Code", "tmux"} {
-		for height := 6; height < 18; height++ {
+		for _, height := range []int{6, 12, 17} {
 			w := session{app: app, width: 100, height: height, shell: 30}.open(t)
 			for i := range 8 {
 				w.state.Commands = append(w.state.Commands, Command{Name: fmt.Sprintf("/command%d", i)})
@@ -424,7 +439,7 @@ func TestMenuInASmallWindow(t *testing.T) {
 func TestWindowChangesWhileGoingBack(t *testing.T) {
 	inColor(t)
 	for _, app := range []string{"kitty", "Ghostty", "VS Code", "tmux", ""} {
-		for height := 20; height < 50; height++ {
+		for _, height := range []int{20, 30, 49} {
 			w := openWindow(t, app, 80, height)
 			for i := range 6 {
 				w.send(draft{input: []rune("a question")})

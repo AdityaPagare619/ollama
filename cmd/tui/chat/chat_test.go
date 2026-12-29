@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -611,6 +612,15 @@ func TestRecallAndQuitGuards(t *testing.T) {
 	if len(m.composer.input) != 0 {
 		t.Fatal("draft survived second escape")
 	}
+	m.key(tea.KeyMsg{Type: tea.KeyEsc})
+	m.key(tea.KeyMsg{Type: tea.KeyEsc})
+	if !m.back.on || string(m.composer.input) != "earlier prompt" {
+		t.Fatal("double escape didn't edit the previous message")
+	}
+	m.key(tea.KeyMsg{Type: tea.KeyEsc})
+	if m.back.on || len(m.composer.input) != 0 {
+		t.Fatal("escape didn't cancel the edit")
+	}
 	if m.key(tea.KeyMsg{Type: tea.KeyCtrlD}) != nil || m.key(tea.KeyMsg{Type: tea.KeyCtrlD}) == nil {
 		t.Fatal("quit guard failed")
 	}
@@ -967,6 +977,27 @@ func TestFirstScreen(t *testing.T) {
 	}
 }
 
+func TestApprovalWaitsForPicker(t *testing.T) {
+	w := session{app: "tmux", width: 80, height: 24}.open(t)
+	picker := Picker{Title: "Model", Items: []tui.SelectItem{{Name: "writer"}}}
+	picker.apply(w.chatModel)
+	msg := approvalMsg{answer: make(chan agent.Approval, 1)}
+	msg.req.AddToolCall("1", "bash", "command", map[string]any{"command": "make"})
+	w.update(msg)
+	w.settle()
+	if w.asking == nil || w.overlay.approval != nil {
+		t.Fatal("approval interrupted the picker")
+	}
+	w.key(tea.KeyMsg{Type: tea.KeyEsc})
+	w.update(askMsg{})
+	picker.apply(w.chatModel)
+	SystemPrompt("Be kind.").apply(w.chatModel)
+	w.settle()
+	if w.overlay.picker != nil || w.term.main != nil || !strings.Contains(strings.Join(w.term.text(), "\n"), "Run this command?") {
+		t.Fatal("another overlay hid the approval")
+	}
+}
+
 // A frame that has to ask the terminal something first doesn't have the question yet.
 func TestApprovalWaitsForItsRows(t *testing.T) {
 	w := session{app: "kitty", width: 80, height: 24}.open(t)
@@ -1251,43 +1282,34 @@ func TestLostAnswer(t *testing.T) {
 
 // Some terminals never say where their cursor is. The chat goes on without that.
 func TestTerminalThatNeverAnswers(t *testing.T) {
-	w := openWindow(t, "tmux", 60, 12)
-	w.turn = nil
-	w.open(tea.WindowSizeMsg{Width: 60, Height: 12})
-	w.screen.drain()
-	if !w.transcript.asked {
-		t.Fatal("the first frame asked nothing")
-	}
-	var run func(tea.Cmd)
-	run = func(cmd tea.Cmd) {
-		if cmd == nil {
-			return
+	synctest.Test(t, func(t *testing.T) {
+		w := openWindow(t, "tmux", 60, 12)
+		w.turn = nil
+		w.open(tea.WindowSizeMsg{Width: 60, Height: 12})
+		w.screen.drain()
+		if !w.transcript.asked {
+			t.Fatal("the first frame asked nothing")
 		}
-		switch msg := cmd().(type) {
-		case tea.BatchMsg:
-			for _, cmd := range msg {
-				run(cmd)
-			}
-		default:
-			_, next := w.update(msg)
-			run(next)
+		timeout := w.Init()
+		if timeout == nil {
+			t.Fatal("no timeout for the cursor position")
 		}
-	}
-	run(w.Init())
-	if w.transcript.asked {
-		t.Fatal("still waits for an answer")
-	}
-	w.asked()
-	w.input.ask(true) // This can be a moment after the wait for it started.
-	if _, again := w.update(noAnswerMsg(w.questions)); again == nil {
-		t.Fatal("too early, and it doesn't wait again")
-	}
-	w.input.last = 0
-	w.update(noAnswerMsg(w.questions))
-	w.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("hello")})
-	if !w.do("frame") || !strings.Contains(strings.Join(w.term.text(), "\n"), ">>> hello") {
-		t.Fatalf("still waits:\n%s", strings.Join(w.term.text(), "\n"))
-	}
+		w.update(timeout())
+		if w.transcript.asked {
+			t.Fatal("still waits for an answer")
+		}
+		w.asked()
+		w.input.ask(true) // This can be a moment after the wait for it started.
+		_, again := w.update(noAnswerMsg(w.questions))
+		if again == nil {
+			t.Fatal("too early, and it doesn't wait again")
+		}
+		w.update(again())
+		w.key(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("hello")})
+		if !w.do("frame") || !strings.Contains(strings.Join(w.term.text(), "\n"), ">>> hello") {
+			t.Fatalf("still waits:\n%s", strings.Join(w.term.text(), "\n"))
+		}
+	})
 }
 
 // The conversation can change while all of it is open on the full screen.
@@ -1314,34 +1336,36 @@ func TestLoadWithTheReaderOpen(t *testing.T) {
 // A question can wait behind a terminal that's slow to take what we write. A key
 // must not answer it before the person could see it.
 func TestApprovalWaitsUntilItIsOnScreen(t *testing.T) {
-	out := &slowTerminal{open: make(chan struct{})}
-	m := &chatModel{ctx: t.Context(), layout: newLayout(80, 24), turn: testTurn(t)}
-	m.screen = newScreen(out, 80, 24, func() {})
-	m.screen.open, m.measure = true, func() tea.Msg { return nil }
-	answer := make(chan agent.Approval, 1)
-	enter := func() bool {
-		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		return len(answer) > 0
-	}
-	m.Update(frameMsg{})
-	m.Update(approvalMsg{answer: answer})
-	if m.overlay.approval == nil {
-		t.Fatal("no question")
-	}
-	time.Sleep(answerAfter + 50*time.Millisecond)
-	if enter() {
-		t.Fatal("answered before a byte of it was written")
-	}
-	close(out.open)
-	m.screen.drain()
-	time.Sleep(2 * frameEvery)
-	m.Update(frameMsg{})
-	m.screen.drain()
-	if enter() {
-		t.Fatal("answered the moment it appeared")
-	}
-	time.Sleep(answerAfter + 50*time.Millisecond)
-	if !enter() {
-		t.Fatal("it can't be answered")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		out := &slowTerminal{open: make(chan struct{})}
+		m := &chatModel{ctx: t.Context(), layout: newLayout(80, 24), turn: testTurn(t)}
+		m.screen = testScreen(t, out, 80, 24, func() {})
+		m.screen.open, m.measure = true, func() tea.Msg { return nil }
+		answer := make(chan agent.Approval, 1)
+		enter := func() bool {
+			m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			return len(answer) > 0
+		}
+		m.Update(frameMsg{})
+		m.Update(approvalMsg{answer: answer})
+		if m.overlay.approval == nil {
+			t.Fatal("no question")
+		}
+		time.Sleep(answerAfter)
+		if enter() {
+			t.Fatal("answered before a byte of it was written")
+		}
+		close(out.open)
+		m.screen.drain()
+		time.Sleep(frameEvery)
+		m.Update(frameMsg{})
+		m.screen.drain()
+		if enter() {
+			t.Fatal("answered the moment it appeared")
+		}
+		time.Sleep(answerAfter)
+		if !enter() {
+			t.Fatal("it can't be answered")
+		}
+	})
 }

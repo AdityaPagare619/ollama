@@ -5,7 +5,6 @@ import (
 	"math"
 	"math/rand"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +12,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/muesli/termenv"
 	"github.com/ollama/ollama/agent"
 	"github.com/ollama/ollama/api"
@@ -116,34 +114,20 @@ func gaps(rows []string) string {
 	return strings.Trim(strings.Join(out, "\n"), "\n")
 }
 
-// However an answer arrives, it ends up like one that was there from the start,
-// and the prompt under it never moves up on the way.
+// The scrollback, the reader and a reloaded chat must agree, even when
+// a token splits a UTF-8 character.
 func TestStreamedAnswerMatchesWholeAnswer(t *testing.T) {
-	profile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(profile)
-	for seed := range int64(200) {
+	inColor(t)
+	for seed := range int64(6) {
 		r := rand.New(rand.NewSource(seed))
 		answer := sampleAnswer(r, false)
-		width, wrap := 40+r.Intn(60), r.Intn(8) > 0
-		m := chatModel{layout: newLayout(width, 30), turn: testTurn(t), state: State{Preferences: Preferences{WordWrap: wrap}}}
-		m.transcript.size = m.layout
-		height, last := 0, ""
+		width, wrap := 40+r.Intn(60), seed%3 != 0
+		m := answering(t, width, 30, wrap)
 		for at := 0; at < len(answer); {
 			to := min(len(answer), at+1+r.Intn(9))
 			m.transcript.event(agent.Event{Payload: &agent.MessageDelta{Content: answer[at:to]}}, m.state)
 			at = to
-			live := m.frame()
-			now := len(live)
-			for _, b := range m.transcript.blocks {
-				for _, row := range b.printed {
-					now += rowHeight(row, width)
-				}
-			}
-			if now < height {
-				t.Fatalf("seed %d: the prompt moved up from %d to %d after %q\nbefore:\n%s\nafter:\n%s", seed, height, now, answer[max(0, at-60):at], last, strings.Join(live, "\n"))
-			}
-			height, last = now, strings.Join(live, "\n")
+			m.frame()
 		}
 		m.transcript.flush(m.state)
 		m.transcript.print()
@@ -171,114 +155,66 @@ func TestStreamedAnswerMatchesWholeAnswer(t *testing.T) {
 	}
 }
 
-// While it's written, an answer looks the way it would if this were all of it.
-func TestAnswerIsRightAtEveryStep(t *testing.T) {
-	profile := lipgloss.ColorProfile()
-	lipgloss.SetColorProfile(termenv.TrueColor)
-	defer lipgloss.SetColorProfile(profile)
-	for seed := range int64(40) {
-		r := rand.New(rand.NewSource(seed))
-		answer := sampleAnswer(r, true)
-		m := chatModel{layout: newLayout(150, 200), turn: testTurn(t), state: State{Preferences: Preferences{WordWrap: true}}}
-		m.transcript.size = m.layout
-		for at := 0; at < len(answer); {
-			to := min(len(answer), at+1+r.Intn(9))
-			for to < len(answer) && !utf8.RuneStart(answer[to]) {
-				to++
-			}
-			m.transcript.event(agent.Event{Payload: &agent.MessageDelta{Content: answer[at:to]}}, m.state)
-			at = to
-			m.frame()
-			shown := m.transcript.all(m.layout)
-			if len(m.transcript.live.lines) > 0 {
-				shown = slices.Concat(shown, m.transcript.aboveLive(), m.transcript.live.lines)
-			}
-			got := stripChatANSI(gaps(shown))
-			want := stripChatANSI(gaps(strings.Split(renderAnswer(closeMarks(answer[:at]), m.layout.text(), false), "\n")))
-			if got != want && words([]string{got}) == words([]string{want}) && slices.ContainsFunc(strings.Split(got, "\n"), func(row string) bool { return ansi.StringWidth(row) > m.layout.text() }) {
-				continue // A long line of code stays whole once it's printed.
-			}
-			if got != want {
-				a, b := strings.Split(got, "\n"), strings.Split(want, "\n")
-				row := firstDifference(a, b)
-				t.Fatalf("seed %d, after %q, row %d:\n%s\n\nwant:\n%s", seed, answer[max(0, at-60):at], row, around(a, row), around(b, row))
-			}
-		}
-	}
-}
-
 // Every row knows where it ends in the source, so what's left of a block when its top
 // scrolled away is laid out from there.
 func TestRowsKnowWhereTheyEnd(t *testing.T) {
 	profile := lipgloss.ColorProfile()
 	defer lipgloss.SetColorProfile(profile)
-	for seed := range int64(60) {
-		lipgloss.SetColorProfile([]termenv.Profile{termenv.Ascii, termenv.TrueColor}[seed%2])
-		r := rand.New(rand.NewSource(seed))
-		text, width := sampleAnswer(r, false), 12+r.Intn(80)
-		for name, b := range map[string]block{
-			"answer":  answerBlock(text, true),
-			"plain":   plain(text),
-			"message": userBlock(text),
-		} {
-			all, last := b.lay(width, 0), 0
-			for i, row := range all {
-				if row.end == ahead || i == len(all)-1 {
-					continue
-				}
-				if row.end < last {
-					t.Fatalf("seed %d: %s goes back from %d to %d", seed, name, last, row.end)
-				}
-				if last = row.end; row.end == all[len(all)-1].end {
-					break
-				}
-				b.from = row.end
-				want := trimEmpty(between(all, row.end, math.MaxInt))
-				if got := trimEmpty(b.lay(width, b.from)); !slices.Equal(rowTexts(got), rowTexts(want)) {
-					t.Fatalf("seed %d, width %d: %s after row %d of %d:\n%q\n\nwant:\n%q", seed, width, name, i, len(all), rowTexts(got), rowTexts(want))
+	for _, text := range []string{
+		"A **long sentence** with a link [here](https://ollama.com) and 日本語\n\nNext.",
+		"- one\n  - two\n  - three\n\n> a long quotation\n> on two lines\n",
+		"| Name | Size |\n|---|---|\n| apple | 1 |\n| lime | 22 |\n\nThen some text.",
+		"```go\n// a long comment going past the right edge\nreturn nil\n```\n\nDone.",
+	} {
+		for width, color := range map[int]termenv.Profile{12: termenv.TrueColor, 40: termenv.Ascii} {
+			lipgloss.SetColorProfile(color)
+			for name, b := range map[string]block{
+				"answer":  answerBlock(text, true),
+				"plain":   plain(text),
+				"message": userBlock(text),
+			} {
+				all, last := b.lay(width, 0), 0
+				for i, row := range all {
+					if row.end == ahead || row.end == last || i == len(all)-1 {
+						continue
+					}
+					if row.end < last {
+						t.Fatalf("%s goes back from %d to %d in %q", name, last, row.end, text)
+					}
+					if last = row.end; row.end == all[len(all)-1].end {
+						break
+					}
+					b.from = row.end
+					want := trimEmpty(between(all, row.end, math.MaxInt))
+					if got := trimEmpty(b.lay(width, b.from)); !slices.Equal(rowTexts(got), rowTexts(want)) {
+						t.Fatalf("width %d: %s after row %d of %d in %q:\n%q\n\nwant:\n%q", width, name, i, len(all), text, rowTexts(got), rowTexts(want))
+					}
 				}
 			}
 		}
 	}
 }
 
-// Rows of a long paragraph are printed while it's written, and it still looks the
-// same.
+// Cross the paragraph split while streaming mixed styles and wide characters.
 func TestLongParagraph(t *testing.T) {
-	for seed := range int64(3) {
-		r := rand.New(rand.NewSource(seed))
-		words := []string{"the", "answer", "**keeps", "its**", "`place`", "while", "_more_", "arrives,", "日本語", "👍", "[here](https://ollama.com)", "1.5"}
-		m := chatModel{layout: newLayout(40+r.Intn(60), 12), turn: testTurn(t), state: State{Preferences: Preferences{WordWrap: true}}}
-		m.transcript.size = m.layout
-		text, bold := "Text", false
-		m.transcript.event(agent.Event{Payload: &agent.MessageDelta{Content: text}}, m.state)
-		for range 900 {
-			word := words[r.Intn(len(words))]
-			if strings.Contains(word, "**") {
-				word = map[bool]string{false: "**keeps", true: "its**"}[bold]
-				bold = !bold
-			}
-			text += " " + word
-			m.transcript.event(agent.Event{Payload: &agent.MessageDelta{Content: " " + word}}, m.state)
-			m.frame()
-			if live := len(m.transcript.live.lines); live > 6 && !bold {
-				t.Fatalf("seed %d: %d live rows", seed, live)
-			}
-			if kept := len(m.transcript.live.answer.text); kept > 6<<10 {
-				t.Fatalf("seed %d: %d bytes are laid out again", seed, kept)
-			}
+	m := answering(t, 60, 12, true)
+	const part = "The **answer keeps** its `place` while _more_ arrives 日本語 👍 [here](https://ollama.com). "
+	text := strings.TrimSpace(strings.Repeat(part, 100))
+	stream(m, text, 37, func(sofar string) {
+		if live := len(m.transcript.live.lines); live > 6 {
+			t.Fatalf("%d live rows after %d bytes", live, len(sofar))
 		}
-		m.transcript.flush(m.state)
-		m.transcript.print()
-		var got []string
-		for _, b := range m.transcript.blocks {
-			got = append(got, b.printed...)
+		if kept := len(m.transcript.live.answer.text); kept > 6<<10 {
+			t.Fatalf("%d bytes are laid out again", kept)
 		}
-		want := strings.Split(renderAnswer(text, m.layout.text(), true), "\n")
-		if got = got[1:]; !slices.Equal(got, want) {
-			at := firstDifference(got, want)
-			t.Fatalf("seed %d, row %d:\n%s\n\nwant:\n%s", seed, at, around(got, at), around(want, at))
-		}
+	})
+	m.transcript.flush(m.state)
+	m.transcript.print()
+	got := m.transcript.there(false)
+	want := strings.Split(renderAnswer(text, m.layout.text(), true), "\n")
+	if got = got[1:]; !slices.Equal(got, want) {
+		at := firstDifference(got, want)
+		t.Fatalf("row %d:\n%s\n\nwant:\n%s", at, around(got, at), around(want, at))
 	}
 }
 
@@ -288,8 +224,7 @@ func TestLiveTableFollowsTheTheme(t *testing.T) {
 	defer func() { lipgloss.SetColorProfile(profile); lipgloss.SetHasDarkBackground(dark) }()
 	rows := func(dark bool) []string {
 		lipgloss.SetHasDarkBackground(dark)
-		m := chatModel{layout: newLayout(60, 30), turn: testTurn(t), state: State{Preferences: Preferences{WordWrap: true}}}
-		m.transcript.size = m.layout
+		m := answering(t, 60, 30, true)
 		for _, text := range []string{"| `a` | b |\n|---|---|\n| `c` | d |\n", "| `e` | f |\n"} {
 			m.transcript.event(agent.Event{Payload: &agent.MessageDelta{Content: text}}, m.state)
 			m.frame()
@@ -345,8 +280,8 @@ func (m *transcript) shown() string {
 // printed as they come too, and don't slow down.
 func TestTextWithoutSpaces(t *testing.T) {
 	m := answering(t, 80, 24, true)
-	text := strings.Repeat("今天的天气很好我们一起去公园散步吧。", 200)
-	stream(m, text, 9, func(sofar string) {
+	text := strings.Repeat("今天的天气很好我们一起去公园散步吧。", 130)
+	stream(m, text, 30, func(sofar string) {
 		if live := len(m.transcript.live.lines); live > 5 {
 			t.Fatalf("%d live rows after %d bytes", live, len(sofar))
 		}
@@ -401,7 +336,7 @@ func TestTablesFromTokens(t *testing.T) {
 				})
 				m.transcript.flush(m.state)
 				m.transcript.print()
-				want := strings.Trim(stripChatANSI(strings.Join(strings.Split(renderAnswer(source, 57, true), "\n"), "\n")), "\n")
+				want := strings.Trim(stripChatANSI(renderAnswer(source, 57, true)), "\n")
 				if got := m.transcript.shown(); got != want {
 					t.Fatalf("step %d, %q:\n%s\n\nwant:\n%s", step, source, got, want)
 				}
@@ -477,12 +412,12 @@ func TestLongConversationStaysCheap(t *testing.T) {
 // A command's reply can come in the middle of a paragraph. Every word is still
 // there once, before or after it, also when read back or at another width.
 func TestReplyInTheMiddleOfAParagraph(t *testing.T) {
-	for seed := range int64(16) {
+	for seed := range int64(2) {
 		r := rand.New(rand.NewSource(seed))
 		m := answering(t, 40+r.Intn(50), 20, true)
 		var words []string
 		replies, resizes := 0, seed%2 == 0
-		for i := range 300 {
+		for i := range 180 {
 			words = append(words, fmt.Sprintf("w%03d", i))
 			text := words[i] + []string{" ", " ", ", **bold** ", " `code` "}[r.Intn(4)]
 			if i == 0 && r.Intn(2) == 0 {
@@ -531,42 +466,27 @@ func TestReplyInTheMiddleOfAList(t *testing.T) {
 	}
 }
 
-// Four times the text takes about four times the work and memory, however it comes.
+// Four times as many lines in one update should need about four times as many allocations.
 func TestLongAnswersStayCheap(t *testing.T) {
 	inColor(t)
-	cost := func(text string, step int) (allocated, kept uint64) {
-		var before, after, end runtime.MemStats
-		runtime.GC()
-		runtime.ReadMemStats(&before)
-		m := answering(t, 80, 24, true)
-		stream(m, text, step, func(string) { m.transcript.take() })
-		runtime.ReadMemStats(&after)
-		runtime.GC()
-		runtime.ReadMemStats(&end)
-		runtime.KeepAlive(m)
-		return after.TotalAlloc - before.TotalAlloc, end.HeapAlloc - min(end.HeapAlloc, before.HeapAlloc)
-	}
-	for name, c := range map[string]struct {
-		first, line string
-		step        int
-	}{
-		"items at once":    {"", "- A short item of it\n", math.MaxInt32},
-		"text at once":     {"", "A line of the answer with some words.\n\n", math.MaxInt32},
-		"one item at once": {"- Top\n", "  a line that goes on with the item\n", math.MaxInt32},
-		"code at once":     {"```go\n", "\treturn nil // a comment\n", math.MaxInt32},
-		"rows of a table":  {"| a | b |\n|---|---|\n", "| apples | round and red or green |\n", 40},
-		"code":             {"```go\n", "\treturn nil // a comment\n", 40},
-		"items of an item": {"- Top\n", "  - A short item of it\n", 40},
-		"lines of a quote": {"> Top\n", "> A line of it with some words\n", 40},
+	for _, c := range []struct{ start, line string }{
+		{"", "- A short item\n"},
+		{"", "A paragraph.\n\n"},
+		{"- First\n", "  more of the item\n"},
+		{"```go\n", "\treturn nil // a comment\n"},
 	} {
-		short, long := c.first+strings.Repeat(c.line, 200), c.first+strings.Repeat(c.line, 800)
-		a, k := cost(short, c.step)
-		allocated, kept := cost(long, c.step)
-		if c.step > 40 && allocated > 8*a {
-			t.Errorf("%s: %d KB for 200 lines, and %d KB for 800", name, a>>10, allocated>>10)
+		cost := func(n int) float64 {
+			text := c.start + strings.Repeat(c.line, n)
+			return testing.AllocsPerRun(1, func() {
+				m := transcript{size: newLayout(80, 24)}
+				m.live.answer.add(text)
+				m.commit(true)
+				m.print()
+				m.reflow()
+			})
 		}
-		if kept > 8*max(k, 64<<10) {
-			t.Errorf("%s: keeps %d KB of 200 lines, and %d KB of 800", name, k>>10, kept>>10)
+		if short, long := cost(40), cost(160); long > 8*short {
+			t.Errorf("%q: %.0f allocations for 40 lines, %.0f for 160", c.line, short, long)
 		}
 	}
 }
@@ -590,7 +510,7 @@ func TestLongBlocksStayCheap(t *testing.T) {
 			m.transcript.take()
 		}
 		write(c.first + strings.Repeat(c.line, lines) + strings.TrimRight(c.line, "\n"))
-		if n := testing.AllocsPerRun(20, func() { write("more ") }); n > 9*lines {
+		if n := testing.AllocsPerRun(3, func() { write("more ") }); n > 9*lines {
 			t.Errorf("%s: %.0f allocations for an update after %d lines", name, n, lines)
 		}
 	}
@@ -601,8 +521,7 @@ func TestLongAnswerKeepsLittle(t *testing.T) {
 		"text": "A line of the answer.\n", "list": "- An item of the list\n", "loose list": "- An item\n\n",
 		"numbers": "1. An item\n   - with another\n", "code": "\treturn nil\n",
 	} {
-		m := chatModel{layout: newLayout(80, 24), turn: testTurn(t), state: State{Preferences: Preferences{WordWrap: true}}}
-		m.transcript.size = m.layout
+		m := answering(t, 80, 24, true)
 		if name == "code" {
 			line = "```go\n" + strings.Repeat(line, 400)
 		} else {

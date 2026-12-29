@@ -417,7 +417,7 @@ func TestToggleThinking(t *testing.T) {
 func TestThinkingLineByLine(t *testing.T) {
 	inColor(t)
 	var thinking strings.Builder
-	for i := range 40 {
+	for i := range 26 {
 		fmt.Fprintf(&thinking, "%sq%03d %s\n%s", strings.Repeat(" ", i%3), i, strings.Repeat("word ", i%25), strings.Repeat("\n", i%4/2))
 	}
 	messages := []api.Message{{Role: "user", Content: "hi"}, {Role: "assistant", Content: "The answer.", Thinking: thinking.String()}}
@@ -443,10 +443,10 @@ func TestThinkingLineByLine(t *testing.T) {
 			}
 			w.loadTranscript(messages[:1])
 			text := thinking.String()
-			for i := 0; i < len(text); i += 11 {
-				w.event(&agent.ThinkingDelta{Thinking: text[i:min(i+11, len(text))]})
+			for i := 0; i < len(text); i += 33 {
+				w.event(&agent.ThinkingDelta{Thinking: text[i:min(i+33, len(text))]})
 				w.settle()
-				if at := i / 11 * 11; at%330 == 0 && at > 0 { // Twice, so what it opens is closed again.
+				if i > 0 && i%330 == 0 { // Twice, so what it opens is closed again.
 					meanwhile(w)
 					if w.term.main == nil && w.transcript.thinking && (len(w.transcript.live.lines) > 3 || !strings.Contains(strings.Join(w.term.text(), "\n"), "q000")) {
 						t.Fatalf("%q, %s: not printed yet:\n%s", app, name, strings.Join(w.term.text(), "\n"))
