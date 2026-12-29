@@ -44,3 +44,29 @@ func TestClaudeDesktopMessages(t *testing.T) {
 		}
 	}
 }
+
+// Claude Desktop asks how long its messages are, and others are told that isn't known.
+func TestClaudeDesktopCountTokens(t *testing.T) {
+	setTestHome(t, t.TempDir())
+	handler, err := (&Server{}).GenerateRoutes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		models, body string
+		status       int
+		want         string
+	}{
+		{`{"claude-opus-5":"qwen4"}`, `{"model":"claude-opus-5","messages":[{"role":"user","content":"sixteen letters."}]}`, http.StatusOK, `{"input_tokens":5}`},
+		{`{"claude-opus-5":"qwen4"}`, `{"model":`, http.StatusBadRequest, `"type":"invalid_request_error"`},
+		{"", `{"model":"qwen4","messages":[{"role":"user","content":"sixteen letters."}]}`, http.StatusNotFound, "404 page not found"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/messages/count_tokens?beta=true", strings.NewReader(tt.body))
+		req.Header.Set("X-Ollama-Models", tt.models)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req)
+		if got := recorder.Body.String(); recorder.Code != tt.status || !strings.Contains(got, tt.want) {
+			t.Errorf("%s from %q got %d %s, want %d %s", tt.body, tt.models, recorder.Code, got, tt.status, tt.want)
+		}
+	}
+}

@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net/http"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/ollama/ollama/anthropic"
 )
 
 // claudeDesktopMiddleware swaps a name of Claude's for the model it stands for. Claude
@@ -24,5 +27,18 @@ func claudeDesktopMiddleware(c *gin.Context) {
 	if model := models[name]; model != "" {
 		body, _ = replaceJSONModelField(body, model)
 		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+	}
+}
+
+// claudeDesktopCountTokens estimates how many tokens a message from Claude Desktop has.
+// Others aren't told, as they'd take it for an exact count.
+func claudeDesktopCountTokens(c *gin.Context) {
+	var req anthropic.CountTokensRequest
+	if c.GetHeader("X-Ollama-Models") == "" {
+		http.NotFound(c.Writer, c.Request)
+	} else if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, anthropic.NewError(http.StatusBadRequest, err.Error()))
+	} else {
+		c.JSON(http.StatusOK, anthropic.CountTokensResponse{InputTokens: anthropic.EstimateCountTokens(req)})
 	}
 }
