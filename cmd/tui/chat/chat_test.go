@@ -789,6 +789,18 @@ func TestCommandPresentation(t *testing.T) {
 	}
 }
 
+// However fast an answer comes, it shows bit by bit.
+func TestFastAnswerComesInFrames(t *testing.T) {
+	worker := testTurn(t)
+	worker.events = make(chan tea.Msg, 2000)
+	for range cap(worker.events) {
+		worker.events <- agent.Event{Payload: &agent.MessageDelta{Content: strings.Repeat("word ", 20)}}
+	}
+	if worker.wait()(); len(worker.events) == 0 {
+		t.Fatal("the first frame waited for all of it")
+	}
+}
+
 func TestStreamFrameKeepsToolCallIdentity(t *testing.T) {
 	worker := testTurn(t)
 	worker.events = make(chan tea.Msg, 3)

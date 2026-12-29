@@ -155,6 +155,7 @@ func Run(ctx context.Context, state State, initial []api.Message, exec Execute) 
 	}
 	p := tea.NewProgram(m, options...)
 	m.screen, m.measure = newScreen(os.Stdout, 80, 24, func() { p.Send(frameMsg{}) }), terminalSize
+	defer m.screen.close()
 	m.screen.title = "ollama - " + tui.TerminalText(filepath.Base(shortPath(m.state.Dir)))
 	if m.input != nil {
 		m.input.send = p.Send
@@ -170,7 +171,6 @@ func Run(ctx context.Context, state State, initial []api.Message, exec Execute) 
 	if err := m.screen.acquire(); err != nil {
 		return err
 	}
-	defer m.screen.close()
 	m.screen.do(step{mode: askSync + "\r"})
 	m.open(terminalSize())
 	watchSize(ctx, m.console, func() { p.Send(terminalSize()) })
