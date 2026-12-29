@@ -694,8 +694,7 @@ func (db *database) getAllChats() ([]Chat, error) {
 			c.folder,
 			COALESCE((SELECT model_name FROM messages WHERE chat_id = c.id AND model_name != '' ORDER BY id DESC LIMIT 1), ''),
 			c.pinned,
-			c.archived,
-			COALESCE((SELECT role FROM messages WHERE chat_id = c.id ORDER BY id DESC LIMIT 1), '') = '` + CutRole + `'
+			c.archived
 		FROM chats c
 		LEFT JOIN (
 			SELECT chat_id, content, MIN(id) as min_id
@@ -731,7 +730,6 @@ func (db *database) getAllChats() ([]Chat, error) {
 			&chat.Model,
 			&chat.Pinned,
 			&chat.Archived,
-			&chat.Cut,
 		)
 
 		// Parse the last updated time

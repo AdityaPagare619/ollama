@@ -33,7 +33,6 @@ import (
 //     something about it, such as sign in.
 //   - notice: something the app did, such as summarize the conversation.
 //     State is running, done or failed, and Output says more.
-//   - cut: where the app quit in the middle of a reply
 //   - end: closes a reply, and says which model wrote it and what files it
 //     changed
 type Block struct {
@@ -63,7 +62,7 @@ type Block struct {
 	// Away says a command went on in the background.
 	Away bool `json:"away,omitempty"`
 	// told says the model was told where a user block's files are, and missed
-	// that it never got the message: its reply was stopped, or failed, first.
+	// that it hasn't got the message, and won't if its reply stops or fails first.
 	told, missed bool
 	// kept is how many of the person's latest messages the model still sees
 	// in full after a notice that the ones before were summarized, or noneKept.
@@ -99,8 +98,7 @@ type Summary struct {
 	// Local says the model runs on this computer rather than in the cloud.
 	Local bool `json:"local,omitempty"`
 	// Status is working, waiting (for the person), done, failed or stopped,
-	// cut if quitting cut its reply off, or empty before the first message and
-	// for other chats from history.
+	// or empty before the first message and for chats from history.
 	Status string `json:"status,omitempty"`
 	// Note says what a chat is doing, what it found, or why it didn't
 	// finish. Actions counts its tool calls.
@@ -340,22 +338,14 @@ func (cs *chats) notify(v *view, body string) {
 }
 
 // load shows a chat from history, with its blocks, what the model sees of
-// it, and the files it changed, unless it's here already. What the model hadn't
-// got to waits, for the page to put it back in the message box.
+// it, and the files it changed, unless it's here already.
 func (cs *chats) load(c chat, blocks []Block, messages []api.Message, changes []store.Change) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	if cs.views[c.ID] != nil {
 		return
 	}
-	v := &view{info: c, next: len(blocks), calls: make(map[string]string)}
-	for i, b := range blocks {
-		if b.Kind == store.UnsentRole {
-			v.queue = append(v.queue, queued{id: "q" + strconv.Itoa(i+1), m: message{text: b.Text, shown: b.Files}})
-			continue
-		}
-		v.blocks = append(v.blocks, b)
-	}
+	v := &view{info: c, blocks: blocks, next: len(blocks), calls: make(map[string]string)}
 	for i := range v.blocks {
 		v.blocks[i].ID = "b" + strconv.Itoa(i+1)
 	}
@@ -364,10 +354,6 @@ func (cs *chats) load(c chat, blocks []Block, messages []api.Message, changes []
 	v.listen(changes)
 	cs.views[c.ID] = v
 	cs.look(v)
-	if v.info.Status == "cut" {
-		v.note = "Didn't finish"
-		v.news = append(v.news, "Ollama quit before you finished your last reply, and stopped the step that was running. See what's done, do that step again if it's still needed, and finish.")
-	}
 }
 
 // snapshot returns a chat's transcript, with the seq it's current to.
@@ -383,8 +369,8 @@ func (cs *chats) snapshot(id string) (Snapshot, bool) {
 }
 
 // kept returns what history keeps of a chat: its title, when it began, its
-// blocks, with the messages the model hasn't got to, and the files it changed,
-// or nil if those are kept already. Chats with nothing said yet aren't kept.
+// blocks, and the files it changed, or nil if those are kept already. Chats with
+// nothing said yet aren't kept.
 func (cs *chats) kept(id string) (chat, []Block, []store.Change, bool) {
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
@@ -396,16 +382,7 @@ func (cs *chats) kept(id string) (chat, []Block, []store.Change, bool) {
 	if v.unsaved {
 		changes, v.unsaved = v.keptChanges(), false
 	}
-	blocks := slices.Clone(v.blocks)
-	for _, q := range v.queue {
-		blocks = append(blocks, Block{Kind: store.UnsentRole, Text: q.m.text, Files: q.m.shown, Time: time.Now().UnixMilli()})
-	}
-	info := v.info
-	if v.turn != nil && v.turn.asked {
-		// There's no reply to go on with.
-		info.Status = ""
-	}
-	return info, blocks, changes, true
+	return v.info, slices.Clone(v.blocks), changes, true
 }
 
 // unkept says the files a chat changed couldn't be kept.

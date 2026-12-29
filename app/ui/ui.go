@@ -157,20 +157,6 @@ func New(ctx context.Context, client *api.Client, st *store.Store, host Host) (*
 	return s, nil
 }
 
-// carryOn has a chat go on with the reply that quitting cut off, with the model
-// it had, or if that's in the cloud and the cloud is off, the one chosen now.
-func (s *Server) carryOn(ctx context.Context, id string) error {
-	snap, err := s.open(id)
-	if err != nil {
-		return err
-	}
-	p := s.prefs(ctx)
-	if m := snap.Chat.Model; m != "" && m != p.Model && !s.cloudOff(m) {
-		p.Model, p.Effort = m, ""
-	}
-	return s.chats.carryOn(id, p)
-}
-
 // Handle runs one operation with its JSON arguments. It's the only way the
 // page changes anything.
 func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (any, error) {
@@ -243,8 +229,6 @@ func (s *Server) Handle(ctx context.Context, op string, args json.RawMessage) (a
 		return s.picture(a.ID, a.Block, a.N, a.Path)
 	case "chat.approve":
 		return nil, s.chats.approve(a.ID, a.Block, a.Allow, a.Always)
-	case "chat.continue":
-		return nil, s.carryOn(ctx, a.ID)
 	case "chat.stop":
 		// What the model hadn't got to goes back to the message box.
 		back := s.chats.takeBack(a.ID, "")
@@ -828,10 +812,10 @@ func pullError(text string) string {
 	return text
 }
 
-// Close saves what's left and stops every chat.
+// Close stops every chat, and saves what's left.
 func (s *Server) Close() {
-	s.history.close()
 	s.chats.close()
+	s.history.flush()
 }
 
 func decode(args json.RawMessage, v any) error {

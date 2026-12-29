@@ -46,8 +46,6 @@ type history struct {
 	// the middle of a reply as they were last saved.
 	saving sync.Mutex
 	saved  map[string][]store.Message
-	// closed says the app is quitting, and the chats are kept as they are.
-	closed bool
 }
 
 // saveDelay gathers a reply's many small changes into one save.
@@ -61,9 +59,6 @@ func newHistory(st *store.Store) *history {
 func (h *history) changed(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed {
-		return
-	}
 	h.pending[id] = true
 	if h.timer == nil {
 		h.timer = time.AfterFunc(saveDelay, h.flush)
@@ -112,15 +107,6 @@ func alike(was, now []store.Message) int {
 	return n
 }
 
-// close keeps the chats as they are now, so a reply that's cut off by quitting
-// is kept as one, to go on with, rather than as one the person stopped.
-func (h *history) close() {
-	h.flush()
-	h.mu.Lock()
-	h.closed = true
-	h.mu.Unlock()
-}
-
 // list returns the chats kept, as the lists show them.
 func (h *history) list() []Summary {
 	kept, err := h.store.Chats()
@@ -132,9 +118,6 @@ func (h *history) list() []Summary {
 	for _, c := range kept {
 		s := Summary{ID: c.ID, Title: c.Title, Folder: c.Folder, Model: c.Model, Started: c.CreatedAt, Updated: c.UpdatedAt, Pinned: c.Pinned, Archived: c.Archived}
 		_, s.From = madeFrom(c.Folder)
-		if c.Cut {
-			s.Status, s.Note = "cut", "Didn't finish"
-		}
 		if len(c.Messages) > 0 && s.Title == "" {
 			s.Title = gist(c.Messages[0].Content)
 		}
@@ -168,9 +151,6 @@ func (h *history) read(id string) (chat, []Block, []api.Message, []store.Change,
 		if m.UpdatedAt.After(info.Updated) {
 			info.Updated = m.UpdatedAt
 		}
-	}
-	if n := len(c.Messages); n > 0 && c.Messages[n-1].Role == store.CutRole {
-		info.Status = "cut"
 	}
 	return info, toBlocks(c.Messages, visited(c)), earlier(c.Messages), changes, nil
 }
@@ -229,7 +209,7 @@ func toChat(c chat, blocks []Block) store.Chat {
 		at := time.UnixMilli(b.Time)
 		m := store.Message{Role: b.Kind, Content: b.Text, Model: b.Model, CreatedAt: at, UpdatedAt: at}
 		switch b.Kind {
-		case "user", store.UnsentRole:
+		case "user":
 			// A file is kept by its path, with its text or an image's small
 			// copy, or else by its name, with the file itself.
 			s := sending{Told: b.told, Missed: b.missed}
@@ -270,10 +250,6 @@ func toChat(c chat, blocks []Block) store.Chat {
 		}
 		chat.Messages = append(chat.Messages, m)
 	}
-	if c.Status == "working" || c.Status == "waiting" {
-		now := time.Now()
-		chat.Messages = append(chat.Messages, store.Message{Role: store.CutRole, Model: c.Model, CreatedAt: now, UpdatedAt: now})
-	}
 	return chat
 }
 
@@ -293,7 +269,7 @@ func toBlocks(messages []store.Message, web pages) []Block {
 	// The calls of the last message that has some, whose results come next.
 	var calls []int
 	end := func() {
-		if n := len(blocks); n > 0 && !slices.Contains([]string{"user", "end", "notice", "cut", store.UnsentRole}, blocks[n-1].Kind) {
+		if n := len(blocks); n > 0 && !slices.Contains([]string{"user", "end", "notice"}, blocks[n-1].Kind) {
 			add(Block{Kind: "end", Model: model, Local: model != "" && !catalog.IsCloud(model)}, replied)
 		}
 	}
@@ -306,12 +282,10 @@ func toBlocks(messages []store.Message, web pages) []Block {
 			}
 		}
 		switch m.Role {
-		case "user", store.UnsentRole:
-			if m.Role == "user" {
-				end()
-			}
+		case "user":
+			end()
 			s := sent(m)
-			b := Block{Kind: m.Role, Text: m.Content, told: s.Told, missed: s.Missed}
+			b := Block{Kind: "user", Text: m.Content, told: s.Told, missed: s.Missed}
 			for i, f := range m.Attachments {
 				a := Attached{Name: filepath.Base(f.Filename), Thumb: keptThumb(f.Data)}
 				if filepath.IsAbs(f.Filename) {
@@ -397,8 +371,6 @@ func toBlocks(messages []store.Message, web pages) []Block {
 				json.Unmarshal(*m.ToolResult, &b.Stats)
 			}
 			add(b, at)
-		case store.CutRole:
-			add(Block{Kind: "cut", Model: m.Model}, at)
 		}
 	}
 	end()

@@ -315,8 +315,8 @@ func TestDownload(t *testing.T) {
 }
 
 // TestStoppedEarly checks what's stopped before a model had it, as it downloads
-// or loads, is heard by no other later, to answer or to name the chat, also after
-// the app starts again. What a model had begun on is.
+// or loads, is heard by no other later, to answer or to name the chat, whether the
+// person stopped it, or the app quit or crashed. What a model had begun on is.
 func TestStoppedEarly(t *testing.T) {
 	var mu sync.Mutex
 	var asked []string
@@ -361,13 +361,15 @@ func TestStoppedEarly(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "db.sqlite")
 	s := newServer(t, db)
 	defer func() { s.Close() }()
-	for _, again := range []bool{false, true} {
+	for _, how := range []string{"stopped", "stopped, and started again", "quit", "crashed"} {
 		for _, model := range []string{"big", "slow", "small"} {
 			begun := model == "small"
+			mu.Lock()
 			asked = nil
+			mu.Unlock()
 			id := handle[Summary](t, s, "chat.new", nil).ID
 			s.chats.mu.Lock()
-			s.chats.views[id].news = []string{"A file was put back."}
+			s.chats.views[id].news = []string{"A command ended."}
 			s.chats.mu.Unlock()
 			send := func(text, model string, files ...upload) {
 				handle[any](t, s, "chat.send", map[string]any{"id": id, "text": text, "model": model, "files": files})
@@ -378,15 +380,22 @@ func TestStoppedEarly(t *testing.T) {
 			} else {
 				<-stuck
 			}
-			handle[any](t, s, "chat.stop", map[string]string{"id": id})
-			waitFor(t, s, id, func(b Block) bool { return b.Kind == "end" })
+			if strings.HasPrefix(how, "stopped") {
+				handle[any](t, s, "chat.stop", map[string]string{"id": id})
+				waitFor(t, s, id, func(b Block) bool { return b.Kind == "end" })
+			}
 			if model != "big" {
 				block := handle[Snapshot](t, s, "chat.open", map[string]string{"id": id}).Blocks[0].ID
 				if req, err := s.chats.request(t.Context(), id, block, Prefs{}); err != nil || !strings.Contains(req.Messages[len(req.Messages)-1].Content, "secret") {
 					t.Errorf("stopped with %s, its request is %+v, %v", model, req, err)
 				}
 			}
-			if again {
+			switch how {
+			case "crashed":
+				s.history.flush()
+				defer s.Close()
+				s = newServer(t, db)
+			case "quit", "stopped, and started again":
 				s.Close()
 				s = newServer(t, db)
 			}
@@ -399,10 +408,10 @@ func TestStoppedEarly(t *testing.T) {
 			heard := strings.Join(asked, "\n")
 			for _, req := range asked {
 				if strings.Contains(req, `"model":"other:cloud"`) && strings.Contains(req, "secret") != begun {
-					t.Errorf("stopped with %s, started again %v: another model was sent %s", model, again, req)
+					t.Errorf("%s with %s: another model was sent %s", how, model, req)
 				}
 			}
-			if !again && strings.Count(heard, "A file was put back.") < 1 {
+			if how == "stopped" && !strings.Contains(heard, "A command ended.") {
 				t.Errorf("stopped with %s: no model heard the news in %s", model, heard)
 			}
 			mu.Unlock()

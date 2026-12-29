@@ -64,8 +64,7 @@ type conversation struct {
 type turn struct {
 	cancel context.CancelFunc
 	done   chan struct{}
-	// message is its message's block, unless it goes on with one from before,
-	// and news what went with it.
+	// message is its message's block, and news what went with it.
 	message string
 	news    []string
 	// p are the prefs it runs with. What's turned off before it's ready, with its
@@ -263,14 +262,6 @@ func (v *view) folderGone() error {
 	return nil
 }
 
-// start starts a turn on a message. The lock is held.
-func (cs *chats) start(v *view, m message, p Prefs) {
-	history := slices.Clone(v.messages)
-	cs.ask(v, m, p, history, v.whited)
-	cs.begin(v, m.forModel(p.Agent), m.skill, p, history)
-	v.turn.message = v.said[len(v.said)-1].block
-}
-
 // newTurn gives a chat a turn to run. The lock is held.
 func (v *view) newTurn(p Prefs) (context.Context, *turn) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -278,11 +269,14 @@ func (v *view) newTurn(p Prefs) (context.Context, *turn) {
 	return ctx, v.turn
 }
 
-// begin starts a turn on what the model hears next, with the news, and a skill
-// to use. The lock is held.
-func (cs *chats) begin(v *view, user api.Message, skill string, p Prefs, history []api.Message) {
+// start starts a turn on a message, with the news. The lock is held.
+func (cs *chats) start(v *view, m message, p Prefs) {
+	history := slices.Clone(v.messages)
+	b := cs.ask(v, m, p, history, v.whited)
+	b.missed = true
+	user := m.forModel(p.Agent)
 	run, t := v.newTurn(p)
-	t.skill = skill
+	t.message, t.skill = b.ID, m.skill
 	v.writing, v.note = "", ""
 	// A model may use a call's ID again in a later turn.
 	clear(v.calls)
@@ -294,52 +288,12 @@ func (cs *chats) begin(v *view, user api.Message, skill string, p Prefs, history
 	go cs.run(run, v, t, v.info, user, slices.Clone(history))
 }
 
-// carryOn has a chat go on with the reply that quitting cut off.
-func (cs *chats) carryOn(id string, p Prefs) error {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	v := cs.views[id]
-	if v == nil || v.info.Status != "cut" {
-		return errors.New("there's nothing to continue")
-	}
-	if p.Agent {
-		if err := v.folderGone(); err != nil {
-			return err
-		}
-	}
-	for i, b := range slices.Backward(v.blocks) {
-		if b.Kind == "cut" {
-			v.blocks = slices.Delete(v.blocks, i, i+1)
-			break
-		}
-	}
-	cs.replaced(v)
-	v.info.Model, v.info.Effort = p.Model, p.Effort
-	v.info.Status = "working"
-	v.approvals.SetMode(mode(p.Mode))
-	// What they asked for goes again, as Auto review judges steps by it.
-	user := api.Message{Role: "user"}
-	for _, b := range slices.Backward(v.blocks) {
-		if b.Kind == "user" {
-			user.Content = b.Text
-			break
-		}
-	}
-	v.news = append([]string{"This is the user's message from before, not a new one."}, v.news...)
-	cs.begin(v, user, "", p, slices.Clone(v.messages))
-	cs.dirty(v)
-	return nil
-}
-
 // ask adds one of the person's messages to a chat. before is what the model
 // saw before it. An edit before it can't be undone anymore, as the message
-// would go too. The lock is held.
-func (cs *chats) ask(v *view, m message, p Prefs, before []api.Message, whited bool) {
+// would go too. It returns the message's block. The lock is held.
+func (cs *chats) ask(v *view, m message, p Prefs, before []api.Message, whited bool) *Block {
 	v.past = nil
 	c := &v.info
-	if c.Status == "cut" {
-		cs.finish(v)
-	}
 	c.Model, c.Effort = p.Model, p.Effort
 	c.Folder = cmp.Or(c.Folder, ownFolder())
 	if c.Title == "" {
@@ -358,6 +312,7 @@ func (cs *chats) ask(v *view, m message, p Prefs, before []api.Message, whited b
 	v.said = append(v.said, &said{block: b.ID, before: before, known: true, whited: whited})
 	c.Status, c.Answer, c.Updated = "working", "", time.Now()
 	cs.changed(v)
+	return b
 }
 
 // take gives a working model the messages sent since it began, closing its
@@ -750,7 +705,7 @@ func (cs *chats) close() {
 	var done []chan struct{}
 	for _, v := range cs.views {
 		defer v.outputs.Close()
-		// What's waiting its turn is kept, and mustn't start now.
+		// What's waiting its turn mustn't start now.
 		v.queue = nil
 		if t := v.turn; t != nil {
 			t.stopped = true
@@ -790,14 +745,14 @@ func (cs *chats) run(ctx context.Context, v *view, t *turn, c chat, user api.Mes
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	defer close(t.done)
-	if result != nil {
+	if b := v.block(t.message); result == nil || b.missed {
+		// The model never got it, or the news with it.
+		v.news = append(t.news, v.news...)
+	} else {
 		v.messages, v.whited = result.Messages, true
 		if v.stats != nil && !t.stopped {
 			v.stats.Reason = result.Latest.DoneReason
 		}
-	} else if b := v.block(t.message); b != nil {
-		// The model never got it, or the news with it.
-		b.missed, v.news = true, append(t.news, v.news...)
 	}
 	t.cancel()
 	if cs.views[c.ID] != v {
@@ -979,6 +934,15 @@ func (cs *chats) agent(ctx context.Context, v *view, t *turn, c chat, user api.M
 		return nil, errUnseen
 	}
 	s.Interject = func(messages []api.Message) []api.Message { return cs.take(v, t, messages) }
+	s.ReportRequest = func(context.Context, api.ChatRequest) error {
+		cs.mu.Lock()
+		defer cs.mu.Unlock()
+		if b := v.block(t.message); b.missed {
+			b.missed = false
+			cs.dirty(v)
+		}
+		return nil
+	}
 	s.ApprovalState = &v.approvals
 	s.ApprovalPrompter = reviewed{reviewer: agent.AutoReviewer{Client: cs.client, Model: reviewer}, cs: cs, v: v, t: t}
 	s.EventSinks = []agent.EventSink{agent.EventSinkFunc(func(e agent.Event) error {

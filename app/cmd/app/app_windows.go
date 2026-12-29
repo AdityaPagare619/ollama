@@ -97,8 +97,7 @@ func quit() {
 }
 
 func (app *appCallbacks) DoUpdate() {
-	// Replies under way are kept as cut off, before the server goes, so the
-	// person can go on with them after.
+	// Replies under way are stopped and kept, before the server goes.
 	page.Close()
 
 	// Safeguard in case we have requests in flight that need to drain...

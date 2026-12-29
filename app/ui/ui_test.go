@@ -602,19 +602,22 @@ func TestDelete(t *testing.T) {
 		t.Errorf("the model lost what was said before: %s", req)
 	}
 
-	// All of it is kept, even if some was saved as the model replied, with what
-	// the model hadn't got to.
+	// All of it is kept, even if some was saved as the model replied, and what the
+	// model hadn't got to still waits.
 	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "keep going"})
 	waitFor(t, s, chat.ID, func(b Block) bool { return b.Text == "On and on" })
 	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "and this"})
 	s.history.flush()
 	handle[any](t, s, "chat.delete", id)
 	handle[any](t, s, "chat.restore", id)
+	if snap := handle[Snapshot](t, s, "chat.open", id); len(snap.Queued) != 1 {
+		t.Errorf("brought back, %d messages wait", len(snap.Queued))
+	}
 	want := "user text end user tool end user text end user text end"
 	for _, when := range []string{"brought back", "after starting again"} {
 		snap := handle[Snapshot](t, s, "chat.open", id)
-		if got := blockKinds(snap.Blocks); got != want || len(snap.Queued) != 1 {
-			t.Errorf("%s, its blocks are %q, not %q, with %d waiting", when, got, want, len(snap.Queued))
+		if got := blockKinds(snap.Blocks); got != want {
+			t.Errorf("%s, its blocks are %q, not %q", when, got, want)
 		}
 		s.Close()
 		s = newServer(t, db)
@@ -834,49 +837,39 @@ func TestReset(t *testing.T) {
 	}
 }
 
-// TestCarryOn checks a reply that quitting cuts off is kept as far as it got,
-// and goes on once the person says so, with the model it had, or else gives way
-// to what they say next. What it hadn't got to is kept for the message box, and
-// doesn't go with it: it may be for another model.
-func TestCarryOn(t *testing.T) {
-	fake := &model{command: "echo hi > made.txt"}
+// TestQuit checks a reply that quitting cuts off stays stopped, however often the
+// app starts and whatever the person says next, and that what its model hadn't got
+// to goes to no model.
+func TestQuit(t *testing.T) {
+	fake := &model{command: "echo hi"}
 	ts := httptest.NewServer(fake)
 	defer ts.Close()
 	t.Setenv("OLLAMA_HOST", ts.URL)
 	db := filepath.Join(t.TempDir(), "db.sqlite")
 	s := newServer(t, db)
-	inFolder(t)
-	settings, err := s.Store.Settings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings.SelectedModel = "another"
-	if err := s.Store.SetSettings(settings); err != nil {
-		t.Fatal(err)
-	}
+	defer func() { s.Close() }()
 	chat := handle[Summary](t, s, "chat.new", nil)
 	open := map[string]string{"id": chat.ID}
 	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "run it"})
-	waitFor(t, s, chat.ID, func(b Block) bool { return b.Kind == "tool" && b.State == "waiting" })
+	waitFor(t, s, chat.ID, func(b Block) bool { return b.State == "waiting" })
 	// As if it was sent as the app quit, before the call heard.
 	s.chats.mu.Lock()
 	v := s.chats.views[chat.ID]
-	v.queue = append(v.queue, queued{id: "q", m: message{text: "only for fake"}, p: Prefs{Model: "fake"}})
+	v.queue = append(v.queue, queued{id: "q", m: message{text: "not sent", files: "not sent"}, p: Prefs{Model: "fake"}})
 	s.chats.mu.Unlock()
 
-	// It waits for the person, however often the app starts.
 	asked := fake.last()
 	for range 2 {
 		s.Close()
 		s = newServer(t, db)
-		if list := handle[[]Summary](t, s, "chat.list", nil); len(list) != 1 || list[0].Status != "cut" {
+		if list := handle[[]Summary](t, s, "chat.list", nil); len(list) != 1 || list[0].Status != "" {
 			t.Fatalf("list = %+v", list)
 		}
 		snap := handle[Snapshot](t, s, "chat.open", open)
-		if got := blockKinds(snap.Blocks); got != "user tool cut" || snap.Blocks[1].State != "skipped" || snap.Chat.Status != "cut" {
+		if got := blockKinds(snap.Blocks); got != "user tool end" || snap.Blocks[1].State != "skipped" || snap.Chat.Status != "" {
 			t.Fatalf("blocks = %s, %+v", got, snap)
 		}
-		if len(snap.Queued) != 1 || snap.Queued[0].Text != "only for fake" {
+		if len(snap.Queued) != 0 {
 			t.Errorf("queued = %+v", snap.Queued)
 		}
 	}
@@ -884,45 +877,14 @@ func TestCarryOn(t *testing.T) {
 		t.Error("it went on by itself")
 	}
 
-	if back := handle[[]Queued](t, s, "chat.unqueue", open); len(back) != 1 {
-		t.Errorf("taken back = %+v", back)
+	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "hello"})
+	if got := blockKinds(waitDone(t, s, chat.ID).Blocks); got != "user tool end user text end" {
+		t.Errorf("blocks = %s", got)
 	}
-	fake.mu.Lock()
-	fake.command = ""
-	fake.mu.Unlock()
-	handle[any](t, s, "chat.continue", open)
-	if _, err := s.Handle(t.Context(), "chat.continue", json.RawMessage(`{"id":"`+chat.ID+`"}`)); err == nil {
-		t.Error("it can go on twice")
-	}
-	snap := waitDone(t, s, chat.ID)
-	if got := blockKinds(snap.Blocks); got != "user tool text end" {
-		t.Errorf("blocks = %s, %+v", got, snap.Blocks)
-	}
-	if snap.Chat.Model != "another" {
-		t.Errorf("model = %q, want the one it had", snap.Chat.Model)
-	}
-	if req := fake.last(); !strings.Contains(req, `run it\n\n[This is the user's message from before`) || !strings.Contains(req, "Ollama quit before you finished") || strings.Contains(req, "only for fake") {
-		t.Errorf("the model didn't hear what happened: %s", req)
-	}
-
-	// It's cut off again, and the person says something else.
-	s.chats.mu.Lock()
-	v = s.chats.views[chat.ID]
-	v.blocks, v.info.Status = v.blocks[:3], "working"
-	s.chats.dirty(v)
-	s.chats.mu.Unlock()
-	s.Close()
-	s = newServer(t, db)
-	handle[any](t, s, "chat.send", map[string]string{"id": chat.ID, "text": "never mind"})
-	want := "user tool text cut end user text end"
-	if got := blockKinds(waitDone(t, s, chat.ID).Blocks); got != want {
-		t.Errorf("blocks = %s, want %s", got, want)
-	}
-	s.Close()
-	s = newServer(t, db)
-	defer s.Close()
-	if snap = handle[Snapshot](t, s, "chat.open", open); blockKinds(snap.Blocks) != want || snap.Chat.Status != "" {
-		t.Errorf("after starting again, blocks = %s, status = %q", blockKinds(snap.Blocks), snap.Chat.Status)
+	var req api.ChatRequest
+	json.Unmarshal([]byte(fake.last()), &req)
+	if last := req.Messages[len(req.Messages)-1]; last.Content != "hello" || !strings.Contains(fake.last(), "run it") || strings.Contains(fake.last(), "not sent") {
+		t.Errorf("the model heard %s", fake.last())
 	}
 }
 

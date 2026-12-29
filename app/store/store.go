@@ -76,17 +76,7 @@ type Chat struct {
 	// Pinned chats stay at the top of the list, and Archived ones are out of it.
 	Pinned   bool `json:"pinned,omitempty"`
 	Archived bool `json:"archived,omitempty"`
-	// Cut says the chat was kept in the middle of a reply, in the list of chats.
-	Cut bool `json:"cut,omitempty"`
 }
-
-// CutRole is the role of the last message of a chat kept in the middle of a
-// reply.
-const CutRole = "cut"
-
-// UnsentRole is the role of a message the model hadn't got to when its chat was
-// kept.
-const UnsentRole = "unsent"
 
 // Found is a chat where some text was said, and the text around it.
 type Found struct {

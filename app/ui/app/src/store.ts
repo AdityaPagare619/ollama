@@ -332,12 +332,7 @@ export async function boot() {
     set({ app, chats });
     // The first time, every chat there is has been seen.
     if (seenBefore === null) see(chats);
-    // It opens on the latest chat if quitting cut its reply off, to go on.
-    const last = chats.reduce<Summary | undefined>(
-      (a, b) => (a && Date.parse(a.updated) >= Date.parse(b.updated) ? a : b),
-      undefined,
-    );
-    show(app.page || (last?.status === "cut" ? `chat/${last.id}` : "new"));
+    show(app.page || "new");
     prefetch();
     call("window.view", { thinking: state.thinking }).catch(() => {});
   } catch (err) {
@@ -523,11 +518,6 @@ export async function openChat(id: string, fromTrail = false) {
   try {
     const snap = await call<Snapshot>("chat.open", { id });
     if (n !== opens) return;
-    // What Ollama hadn't got to when it quit goes back in the message box.
-    const unsent =
-      !!snap.queued?.length &&
-      !["working", "waiting"].includes(snap.chat.status ?? "");
-    if (unsent) snap.queued = [];
     const was = state.open?.chat;
     let { trail, at } = state;
     if (!fromTrail && trail[at] !== id && !snap.chat.incognito) {
@@ -543,7 +533,6 @@ export async function openChat(id: string, fromTrail = false) {
     const since = missed;
     missed = null;
     for (const e of since) if (e.seq > snap.seq) apply(e);
-    if (unsent) unqueue(id);
     // An incognito chat goes once another's open.
     if (was?.incognito && was.id !== id) {
       call("chat.delete", { id: was.id }).catch(() => {});
@@ -723,11 +712,6 @@ export async function again(block: string) {
   } catch (err) {
     toast(err);
   }
-}
-
-// goOn has a chat go on with the reply that quitting cut off.
-export function goOn(id: string) {
-  call("chat.continue", { id }).catch(toast);
 }
 
 // unedit undoes the last edit.
