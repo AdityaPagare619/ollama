@@ -62,6 +62,12 @@ type LlmRequest struct {
 	shift *bool
 }
 
+// pinsModel reports whether the request keeps its model loaded for good, with a
+// negative keep_alive. OLLAMA_KEEP_ALIVE doesn't pin, because it's for every model.
+func (req *LlmRequest) pinsModel() bool {
+	return req.sessionDuration != nil && req.sessionDuration.Duration == math.MaxInt64
+}
+
 // Scheduler loads and unloads models. See scheduler.md for how it decides.
 type Scheduler struct {
 	pendingReqCh  chan *LlmRequest
@@ -564,6 +570,7 @@ func (pending *LlmRequest) useLoadedRunner(runner *runnerRef, finished chan *Llm
 	}
 	if pending.sessionDuration != nil {
 		runner.sessionDuration = pending.sessionDuration.Duration
+		runner.pinned.Store(pending.pinsModel())
 	}
 	pending.successCh <- runner
 	go func() {
@@ -703,10 +710,18 @@ func (s *Scheduler) loadOn(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.
 
 	// Only a model that shares these GPUs can make room.
 	req.loadGPUs = loadGpus
-	mustFit := requireFull && (len(loadGpus) > 0 || fitContext) && !explicitPartialGPUOffload(launchOpts, f) &&
-		s.findRunnerToUnload(loadGpus...) != nil
+	other := s.findRunnerToUnload(loadGpus...)
+	mustFit := requireFull && (len(loadGpus) > 0 || fitContext) && !explicitPartialGPUOffload(launchOpts, f) && other != nil
 
-	gpuIDs, err := llama.Load(req.ctx, systemInfo, loadGpus, mustFit || canSpread)
+	require := llm.RequireNothing
+	if canSpread || mustFit && !other.pinned.Load() {
+		require = llm.RequireFullContext
+	} else if mustFit {
+		// Only pinned models are left, and they stay if this one fits next to them.
+		require = llm.RequireModel
+	}
+
+	gpuIDs, err := llama.Load(req.ctx, systemInfo, loadGpus, require)
 	if err != nil {
 		if canSpread && (errors.Is(err, llm.ErrLoadRequiredFull) || llm.IsOutOfMemory(err)) {
 			s.stopLoading()
@@ -720,9 +735,10 @@ func (s *Scheduler) loadOn(req *LlmRequest, systemInfo ml.SystemInfo, gpus []ml.
 				req.errCh <- err
 				return false
 			}
-			if !req.model.IsMLX() {
+			if !req.model.IsMLX() || require == llm.RequireModel {
 				// llama-server has already exited. Start it again once there is room.
-				// An MLX runner keeps running and waits for it.
+				// An MLX runner keeps running and waits for it, unless it expected
+				// pinned models to stay.
 				s.stopLoading()
 			}
 			return true
@@ -800,6 +816,7 @@ iGPUScan:
 		trainContext:    trainContext,
 	}
 	runner.model.Store(req.model)
+	runner.pinned.Store(req.pinsModel())
 	runner.numParallel = numParallel
 	runner.refMu.Lock() // hold lock until running or aborted
 
@@ -941,8 +958,9 @@ func reserveRAM(config *llm.LlamaServerConfig, systemInfo ml.SystemInfo, gpus []
 	return gpus
 }
 
-// loadedMemory returns how much memory the loaded models use on this GPU.
-func (s *Scheduler) loadedMemory(gpu ml.DeviceInfo) (used uint64) {
+// loadedMemory returns how much memory the loaded models use on this GPU, and how much
+// of that is used by pinned ones.
+func (s *Scheduler) loadedMemory(gpu ml.DeviceInfo) (used, pinned uint64) {
 	s.loadedMu.Lock()
 	runners := slices.Collect(maps.Values(s.loaded))
 	s.loadedMu.Unlock()
@@ -950,11 +968,15 @@ func (s *Scheduler) loadedMemory(gpu ml.DeviceInfo) (used uint64) {
 	for _, r := range runners {
 		r.refMu.Lock()
 		if r.llama != nil {
-			used += r.llama.VRAMByGPU(gpu.DeviceID)
+			vram := r.llama.VRAMByGPU(gpu.DeviceID)
+			used += vram
+			if r.pinned.Load() {
+				pinned += vram
+			}
 		}
 		r.refMu.Unlock()
 	}
-	return used
+	return used, pinned
 }
 
 // availableMemory returns how much memory is free on these GPUs. A GPU that shares
@@ -1298,10 +1320,10 @@ func runnerUsesMmap(r *runnerRef) bool {
 func (s *Scheduler) updateFreeSpace(systemInfo *ml.SystemInfo, allGpus []ml.DeviceInfo) {
 	for i := range allGpus {
 		gpu := &allGpus[i]
-		used := s.loadedMemory(*gpu)
+		used, pinned := s.loadedMemory(*gpu)
 		// Reported free memory can lag behind, so use the smaller number.
 		gpu.FreeMemory = min(gpu.FreeMemory, gpu.TotalMemory-min(gpu.TotalMemory, used))
-		gpu.LoadedMemory = used
+		gpu.LoadedMemory, gpu.PinnedMemory = used, pinned
 
 		// These only save a failed load. If they're wrong and the model runs out
 		// of memory, load unloads another model or leaves more free.
@@ -1347,6 +1369,7 @@ type runnerRef struct {
 	sessionDuration time.Duration
 	expireTimer     *time.Timer
 	expiresAt       time.Time
+	pinned          atomic.Bool // other models only unload it if they don't fit otherwise
 
 	// model is atomic so lookups can read it without contending on refMu.
 	model        atomic.Pointer[Model]
@@ -1593,18 +1616,20 @@ func (s *Scheduler) expireRunnersForRuntimeOOM(model *Model, err error) {
 	}
 
 	s.loadedMu.Lock()
+	failed := s.loaded[schedulerModelKey(model)]
+	alone := s.activeLoading == nil // or next to pinned models, which come back
 	runners := make([]*runnerRef, 0, len(s.loaded))
 	for _, runner := range s.loaded {
 		runners = append(runners, runner)
+		alone = alone && (runner == failed || runner.pinned.Load())
 	}
-	alone := s.activeLoading == nil && len(runners) == 1
 	s.loadedMu.Unlock()
 
 	if len(runners) == 0 {
 		return
 	}
-	if alone && runners[0].minNumCtx > 0 {
-		s.leaveMoreFree(model, runners[0].leaveMore)
+	if alone && failed != nil && failed.minNumCtx > 0 {
+		s.leaveMoreFree(model, failed.leaveMore)
 	}
 
 	slog.Warn("runtime OOM detected; expiring loaded models to clear memory before next request", "model", schedulerModelKey(model), "error", err)
@@ -1615,6 +1640,7 @@ func (s *Scheduler) expireRunnersForRuntimeOOM(model *Model, err error) {
 			runner.expireTimer = nil
 		}
 		runner.sessionDuration = 0
+		runner.pinned.Store(false)
 		if runner.refCount <= 0 {
 			s.expiredCh <- runner
 		}
@@ -1624,7 +1650,7 @@ func (s *Scheduler) expireRunnersForRuntimeOOM(model *Model, err error) {
 
 // findRunnerToUnload picks a runner to unload to make room on the given GPUs, or
 // on any if none are given. Idle ones go first, then the shortest keep-alive, then
-// the one used longest ago.
+// the one used longest ago. Pinned ones go last.
 func (s *Scheduler) findRunnerToUnload(gpus ...ml.DeviceInfo) *runnerRef {
 	s.loadedMu.Lock()
 	runners := slices.Collect(maps.Values(s.loaded))
@@ -1632,6 +1658,7 @@ func (s *Scheduler) findRunnerToUnload(gpus ...ml.DeviceInfo) *runnerRef {
 
 	type candidate struct {
 		runner    *runnerRef
+		pinned    bool
 		busy      uint
 		keepAlive uint64 // unsigned, so that negative ones come last
 		expiresAt time.Time
@@ -1642,7 +1669,7 @@ func (s *Scheduler) findRunnerToUnload(gpus ...ml.DeviceInfo) *runnerRef {
 		if len(gpus) == 0 || slices.ContainsFunc(gpus, func(gpu ml.DeviceInfo) bool {
 			return gpu.Integrated || slices.Contains(r.gpus, gpu.DeviceID)
 		}) {
-			candidates = append(candidates, candidate{r, min(r.refCount, 1), uint64(r.sessionDuration), r.expiresAt})
+			candidates = append(candidates, candidate{r, r.pinned.Load(), min(r.refCount, 1), uint64(r.sessionDuration), r.expiresAt})
 		}
 		r.refMu.Unlock()
 	}
@@ -1651,6 +1678,9 @@ func (s *Scheduler) findRunnerToUnload(gpus ...ml.DeviceInfo) *runnerRef {
 		return nil
 	}
 
+	if slices.ContainsFunc(candidates, func(c candidate) bool { return !c.pinned }) {
+		candidates = slices.DeleteFunc(candidates, func(c candidate) bool { return c.pinned })
+	}
 	first := slices.MinFunc(candidates, func(a, b candidate) int {
 		return cmp.Or(cmp.Compare(a.busy, b.busy), cmp.Compare(a.keepAlive, b.keepAlive), a.expiresAt.Compare(b.expiresAt))
 	})
@@ -1705,6 +1735,7 @@ func (s *Scheduler) expireRunner(model *Model) {
 			runner.expireTimer = nil
 		}
 		runner.sessionDuration = 0
+		runner.pinned.Store(false)
 		if runner.refCount <= 0 {
 			s.expiredCh <- runner
 		}

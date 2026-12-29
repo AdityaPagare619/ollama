@@ -150,8 +150,10 @@ type llamaServerRunner struct {
 	memCPUMappedModel  uint64 // model weight bytes in mmap-backed CPU buffers (e.g. CPU_Mapped), parsed from llama-server logs
 	gpuLayers          uint64 // model layers loaded on GPU, parsed from llama-server logs
 	gpuLayerOverflow   int    // number of GPU-selected layers partially overflowed to CPU
-	requireFull        bool   // stop loading when doesNotFit is set
-	doesNotFit         atomic.Bool
+	require            Requirement
+	contextDoesNotFit  atomic.Bool // the full context doesn't fit in free memory
+	shorterContextFits bool
+	modelDoesNotFit    atomic.Bool // the least context doesn't fit either
 	status             *StatusWriter
 	options            api.Options
 	modelPath          string
@@ -1236,11 +1238,11 @@ func imageTokenServerArgs(modelArch string) []string {
 
 // Load waits for llama-server to finish loading the model. llama-server loads
 // the model at startup and auto-detects GPU layers, so this just waits for
-// health to report ready. With requireFull it returns ErrLoadRequiredFull before
-// loading weights if the context doesn't fit in free GPU memory.
-func (s *llamaServerRunner) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, requireFull bool) ([]ml.DeviceID, error) {
+// health to report ready. It stops before loading weights if what's required
+// doesn't fit.
+func (s *llamaServerRunner) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, require Requirement) ([]ml.DeviceID, error) {
 	slog.Info("loading model via llama-server", "model", s.modelPath)
-	s.requireFull = requireFull
+	s.require = require
 
 	if err := s.WaitUntilRunning(ctx); err != nil {
 		retried, retryErr := s.retryWithMMProjCPUOffload(err)
@@ -1264,7 +1266,7 @@ func (s *llamaServerRunner) Load(ctx context.Context, systemInfo ml.SystemInfo, 
 			slog.Warn("could not read the fitted context length, using the minimum", "num_ctx", s.options.NumCtx, "error", err)
 		} else {
 			slog.Info("fitted context to free memory", "num_ctx", numCtx)
-			if requireFull && numCtx < int(s.metadata.KV().ContextLength()) {
+			if require == RequireFullContext && numCtx < int(s.metadata.KV().ContextLength()) {
 				return nil, errors.Join(ErrLoadRequiredFull, s.stopProcess())
 			}
 			s.options.NumCtx = numCtx
@@ -1370,7 +1372,9 @@ func (s *llamaServerRunner) newLoadWriter() *memoryParsingWriter {
 	s.memModelFileBacked, s.memCPUMappedModel = 0, 0
 	s.totalLayers = s.launch.modelLayers
 	s.gpuLayers, s.gpuLayerOverflow = 0, 0
-	s.doesNotFit.Store(false)
+	s.contextDoesNotFit.Store(false)
+	s.shorterContextFits = false
+	s.modelDoesNotFit.Store(false)
 	s.vramByDevice = nil
 	s.systemFreeAtLoad = make(map[string]uint64)
 	s.status.SetLastError("")
@@ -1526,6 +1530,12 @@ func (s *llamaServerRunner) Ping(ctx context.Context) error {
 	return err
 }
 
+// doesNotFit reports whether llama-server logged that what's required doesn't fit.
+func (s *llamaServerRunner) doesNotFit() bool {
+	return s.require == RequireFullContext && s.contextDoesNotFit.Load() ||
+		s.require == RequireModel && s.modelDoesNotFit.Load()
+}
+
 func (s *llamaServerRunner) WaitUntilRunning(ctx context.Context) error {
 	s.startLoadTracking(time.Now())
 	defer s.stopLoadTracking()
@@ -1544,8 +1554,8 @@ func (s *llamaServerRunner) WaitUntilRunning(ctx context.Context) error {
 	var lastStatus ServerStatus = -1
 
 	for {
-		if s.requireFull && s.doesNotFit.Load() {
-			slog.Info("context does not fit in free memory", "elapsed", time.Since(s.loadStart))
+		if s.doesNotFit() {
+			slog.Info("model does not fit in free memory", "with_full_context", s.require == RequireFullContext, "elapsed", time.Since(s.loadStart))
 			return errors.Join(ErrLoadRequiredFull, s.stopProcess())
 		}
 
@@ -1609,6 +1619,9 @@ func (s *llamaServerRunner) WaitUntilRunning(ctx context.Context) error {
 
 		switch status {
 		case ServerStatusReady:
+			if s.doesNotFit() {
+				continue // logged since the check above
+			}
 			s.status.SetLastError("")
 			slog.Info(fmt.Sprintf("llama-server started in %0.2f seconds", time.Since(s.loadStart).Seconds()))
 			return nil
@@ -3328,6 +3341,9 @@ func (w *memoryParsingWriter) parsePlacementLocked(line string) {
 				w.draftOnCPU = loaded < total
 			} else {
 				s.gpuLayers, s.totalLayers = loaded, total
+				if len(s.gpus) > 0 && (loaded < total || s.gpuLayerOverflow > 0) {
+					s.modelDoesNotFit.Store(true)
+				}
 			}
 		}
 	}
@@ -3340,9 +3356,16 @@ func (w *memoryParsingWriter) parsePlacementLocked(line string) {
 			s.systemFreeAtLoad[m[1]] = mib * bytesPerMiB
 		}
 	}
-	// Logged before weights load, for one GPU ("target of 1024 MiB") or several ("targets on all devices").
-	if strings.Contains(line, "cannot meet free memory target") {
-		s.doesNotFit.Store(true)
+	// Fit logs these before weights load.
+	switch {
+	case strings.Contains(line, "cannot meet free memory target"): // or "targets", with several GPUs
+		s.contextDoesNotFit.Store(true)
+	case strings.Contains(line, "entire model"): // "can be fit by reducing context"
+		s.shorterContextFits = true
+	case strings.Contains(line, "common_params_fit_impl: id=0, target="): // starts placing layers, which can take seconds
+		s.modelDoesNotFit.Store(s.contextDoesNotFit.Load() && !s.shorterContextFits)
+	case strings.Contains(line, "unable to fit model into system memory"): // without a GPU
+		s.modelDoesNotFit.Store(true)
 	}
 	if m := fitOverflowingLayersRegex.FindStringSubmatch(line); m != nil {
 		if overflowing, err := strconv.Atoi(m[1]); err == nil {

@@ -16,7 +16,8 @@ Agents need long contexts, so this comes before keeping several models loaded.
    a model needs.
 3. If the full context doesn't fit on one GPU, try all of them together.
 4. If it still doesn't fit and other models are loaded, unload one and try again.
-5. With nothing left to unload, load the model with the context that does fit.
+5. With nothing left to unload but pinned models, load the model with the context
+   that does fit.
 
 A model is unloaded 5 minutes after its last request (`OLLAMA_KEEP_ALIVE`).
 
@@ -45,10 +46,16 @@ to finish. New requests for that one then wait for their turn, so a busy model c
 keep another from loading. If the room isn't needed anymore, for example because the
 waiting request was canceled, the busy model stays and takes requests again.
 
+A request with a negative `keep_alive` pins its model. Pinned models stay loaded, and
+the next model gets the longest context that fits next to them. A pinned model is only
+unloaded if the next one doesn't fit on the GPU that way, even with the minimum context.
+By default, a pinned model can take all of the memory itself, so set its context length
+too. `OLLAMA_KEEP_ALIVE=-1` doesn't pin models, because it applies to all of them.
+
 RAG apps use an embedding model and a chat model for every question. If the two don't
 fit together with their full context, they are reloaded each time, which takes
-seconds. Setting a context length that leaves room for both avoids that. This should
-be uncommon for agents.
+seconds. Pinning the embedding model avoids that, or setting a context length that
+leaves room for both. This should be uncommon for agents.
 
 By default, up to three models per GPU can be loaded. `OLLAMA_MAX_LOADED_MODELS` sets
 a different total.
@@ -57,18 +64,19 @@ a different total.
 
 Other apps can use GPU memory too, so a model can still run out.
 
-**While loading,** the scheduler unloads another model and tries again. If there is
-none, llama-server measures again what fits, and leaves twice as much memory free:
-2 GB, then 4 GB, and so on. If the first of these isn't enough, the part of a model
-that reads images can move to the CPU, where it's slow. If none of that helps, the
-user sees:
+**While loading,** the scheduler unloads another model, a pinned one last, and tries
+again. If there is none, llama-server measures again what fits, and leaves twice as
+much memory free: 2 GB, then 4 GB, and so on. If the first of these isn't enough, the
+part of a model that reads images can move to the CPU, where it's slow. If none of that
+helps, the user sees:
 
 ```
 Error: 500 Internal Server Error: not enough memory to load gemma4:12b with a context length of 4096
 ```
 
 **While answering,** the request fails and the loaded models are unloaded. If only
-one was loaded, its next load leaves twice as much memory free. The user sees:
+one was loaded, not counting pinned ones, its next load leaves twice as much memory
+free. The user sees:
 
 ```
 Error: 500 Internal Server Error: llama-server completion error: out of memory: Compute error.
@@ -82,8 +90,8 @@ set the context length, it never changes.
 MLX allocates a model's context as a chat gets longer, and only knows how much memory
 that takes once the model has loaded. So a model first loads next to the others if it
 fits there itself. If its full context doesn't fit too, the scheduler unloads one of
-them at a time until it does. A model that loads after it can still take memory that its
-context hasn't used yet.
+them at a time until it does, or only pinned ones are left. A model that loads after it
+can still take memory that its context hasn't used yet.
 
 `ollama ps` shows how long the context can get before the GPU runs out of memory, and
 `ollama launch` gives agents that number. The MLX runner works it out when it loads a

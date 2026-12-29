@@ -1193,7 +1193,7 @@ func TestLoadGPUOutOfMemory(t *testing.T) {
 
 			s := &llamaServerRunner{port: srv.Listener.Addr().(*net.TCPAddr).Port, cmd: fakeRunningCmd(), status: status}
 			s.launch.config.FitContext = true
-			if _, err := s.Load(t.Context(), ml.SystemInfo{}, nil, false); IsOutOfMemory(err) != tt.wantOOM {
+			if _, err := s.Load(t.Context(), ml.SystemInfo{}, nil, RequireNothing); IsOutOfMemory(err) != tt.wantOOM {
 				t.Fatalf("got error %v, want out of memory: %t", err, tt.wantOOM)
 			}
 			if !tt.wantOOM && status.LastError() != "" {
@@ -4751,15 +4751,48 @@ func TestLlamaServerRejectsMediaWithTokenizedPrompt(t *testing.T) {
 	}
 }
 
-func TestLoadStopsWhenContextDoesNotFit(t *testing.T) {
-	for _, line := range []string{
-		"common_params_fit_impl: cannot meet free memory target of 1024 MiB, need to reduce device memory by 3852 MiB\n",
-		"common_params_fit_impl: cannot meet free memory targets on all devices, need to use 3852 MiB less in total\n",
+func TestLoadStopsWhenItDoesNotFit(t *testing.T) {
+	const (
+		reduce      = "common_params_fit_impl: cannot meet free memory target of 1024 MiB, need to reduce device memory by 3852 MiB\n"
+		shorter     = "common_params_fit_impl: entire model can be fit by reducing context\n"
+		reduceAll   = "common_params_fit_impl: cannot meet free memory targets on all devices, need to use 3852 MiB less in total\n"
+		shorterAll  = "common_params_fit_impl: entire model should be fit across devices by reducing context\n"
+		placeLayers = "common_params_fit_impl: id=0, target=4096 MiB\n"
+		allOnGPU    = "load_tensors: offloaded 29/29 layers to GPU\n"
+	)
+	// Small models are ready right after these lines.
+	var logs func()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		logs()
+		fmt.Fprint(w, `{"status":"ok","default_generation_settings":{"n_ctx":58368}}`)
+	}))
+	defer srv.Close()
+	gpu := []ml.DeviceInfo{{DeviceID: ml.DeviceID{Library: "CUDA", ID: "0"}, Name: "CUDA0"}}
+
+	for _, tt := range []struct {
+		name string
+		gpus []ml.DeviceInfo
+		logs string
+		want []Requirement // what doesn't fit
+	}{
+		{"full context fits", gpu, allOnGPU, nil},
+		{"full context fits on all GPUs", append(gpu, gpu...), placeLayers + allOnGPU, nil},
+		{"shorter context fits", gpu, reduce + shorter + allOnGPU, []Requirement{RequireFullContext}},
+		{"shorter context fits on all GPUs", append(gpu, gpu...), reduceAll + shorterAll + placeLayers + allOnGPU, []Requirement{RequireFullContext}},
+		{"too large", gpu, reduce + placeLayers, []Requirement{RequireFullContext, RequireModel}},
+		{"too large for all GPUs", append(gpu, gpu...), reduceAll + placeLayers, []Requirement{RequireFullContext, RequireModel}},
+		{"layers on the CPU after all", append(gpu, gpu...), reduceAll + shorterAll + placeLayers + "load_tensors: offloaded 28/29 layers to GPU\n", []Requirement{RequireFullContext, RequireModel}},
+		{"experts on the CPU after all", append(gpu, gpu...), reduceAll + shorterAll + placeLayers + "common_params_fit_impl:   - CUDA1 (NVIDIA GeForce GTX 1060 6GB): 15 layers (12 overflowing),   4512 MiB used,   1040 MiB free\n" + allOnGPU, []Requirement{RequireFullContext, RequireModel}},
+		{"shorter context fits without a GPU", nil, reduce + shorter + "load_tensors: offloaded 0/29 layers to GPU\n", []Requirement{RequireFullContext}},
+		{"too large without a GPU", nil, reduce + "common_fit_params: failed to fit params to free device memory: was unable to fit model into system memory by reducing context, abort\n", []Requirement{RequireFullContext, RequireModel}},
 	} {
-		s := &llamaServerRunner{cmd: fakeRunningCmd()}
-		fmt.Fprint(&memoryParsingWriter{inner: io.Discard, runner: s}, line)
-		if _, err := s.Load(t.Context(), ml.SystemInfo{}, nil, true); !errors.Is(err, ErrLoadRequiredFull) {
-			t.Errorf("%q: got %v, want ErrLoadRequiredFull", line, err)
+		for _, require := range []Requirement{RequireNothing, RequireModel, RequireFullContext} {
+			s := &llamaServerRunner{port: srv.Listener.Addr().(*net.TCPAddr).Port, cmd: fakeRunningCmd(), gpus: tt.gpus, systemFreeAtLoad: map[string]uint64{}}
+			logs = func() { fmt.Fprint(&memoryParsingWriter{inner: io.Discard, runner: s}, tt.logs) }
+			_, err := s.Load(t.Context(), ml.SystemInfo{}, tt.gpus, require)
+			if stopped := errors.Is(err, ErrLoadRequiredFull); stopped != slices.Contains(tt.want, require) || !stopped && err != nil {
+				t.Errorf("%s, requirement %d: got %v", tt.name, require, err)
+			}
 		}
 	}
 }
@@ -4772,16 +4805,16 @@ func TestLoadStopsWithoutFitLogs(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	for _, requireFull := range []bool{true, false} {
+	for _, require := range []Requirement{RequireNothing, RequireModel, RequireFullContext} {
 		s := &llamaServerRunner{
 			port:     srv.Listener.Addr().(*net.TCPAddr).Port,
 			cmd:      fakeRunningCmd(),
 			metadata: loadTestGGUF(t, gguftest.KV{"general.architecture": "llama", "llama.context_length": uint32(131072)}),
 		}
 		s.launch.config.FitContext = true
-		_, err := s.Load(t.Context(), ml.SystemInfo{}, nil, requireFull)
-		if errors.Is(err, ErrLoadRequiredFull) != requireFull {
-			t.Errorf("requireFull=%t: got %v", requireFull, err)
+		_, err := s.Load(t.Context(), ml.SystemInfo{}, nil, require)
+		if errors.Is(err, ErrLoadRequiredFull) != (require == RequireFullContext) {
+			t.Errorf("requirement %d: got %v", require, err)
 		}
 	}
 }
@@ -4794,7 +4827,7 @@ func TestLoadReportsFittedContext(t *testing.T) {
 
 	s := &llamaServerRunner{port: srv.Listener.Addr().(*net.TCPAddr).Port, cmd: fakeRunningCmd()}
 	s.launch.config.FitContext = true
-	if _, err := s.Load(t.Context(), ml.SystemInfo{}, nil, false); err != nil {
+	if _, err := s.Load(t.Context(), ml.SystemInfo{}, nil, RequireNothing); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.ContextLength(); got != 58368 {

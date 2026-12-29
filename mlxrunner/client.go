@@ -459,10 +459,10 @@ func SelectGPU(gpus []ml.DeviceInfo) ml.DeviceInfo {
 	return gpus[0]
 }
 
-// Load starts the model if it fits in GPU memory. With requireFull, its full context
-// has to fit too. MLX only knows how much memory that takes once it has loaded the
-// model, so the model keeps running, and Load can be called again once there is room.
-func (c *Client) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, requireFull bool) ([]ml.DeviceID, error) {
+// Load starts the model if it fits in GPU memory. The context can be required to fit
+// too. MLX only knows how much memory that takes once it has loaded the model, so the
+// model keeps running, and Load can be called again once there is room.
+func (c *Client) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, require llm.Requirement) ([]ml.DeviceID, error) {
 	c.mu.Lock()
 	started := c.cmd != nil
 	c.mu.Unlock()
@@ -470,7 +470,7 @@ func (c *Client) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.D
 		if started {
 			return c.gpus, nil
 		}
-		return nil, c.start(0)
+		return nil, c.start(ml.DeviceInfo{})
 	}
 
 	gpu := SelectGPU(gpus)
@@ -480,7 +480,7 @@ func (c *Client) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.D
 		own = c.currentMemory()
 	}
 	available := min(gpu.FreeMemory+own, gpu.TotalMemory-min(gpu.TotalMemory, gpu.LoadedMemory))
-	if requireFull && gpu.Integrated && systemInfo.FreeMemory > 0 {
+	if require != llm.RequireNothing && gpu.Integrated && systemInfo.FreeMemory > 0 {
 		available = min(available, systemInfo.FreeMemory+own)
 	}
 	overhead := gpu.MinimumMemory() + envconfig.GpuOverhead()
@@ -488,21 +488,23 @@ func (c *Client) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.D
 
 	if !started {
 		if modelSize := c.memory.Load(); modelSize > available {
-			if requireFull {
+			if require != llm.RequireNothing {
 				return nil, llm.ErrLoadRequiredFull
 			}
 			return nil, fmt.Errorf("model requires %s but only %s are available (after %s overhead)", format.HumanBytes2(modelSize), format.HumanBytes2(available), format.HumanBytes2(overhead))
 		}
-		if err := c.start(gpu.LoadedMemory); err != nil {
+		if err := c.start(gpu); err != nil {
 			return nil, err
 		}
 	}
 
-	if requireFull && c.numCtx == 0 {
+	if require != llm.RequireNothing && c.numCtx == 0 {
 		if err := c.WaitUntilRunning(ctx); err != nil {
 			return nil, err
 		}
-		if need := c.fullMemory.Load(); need > available {
+		// The least context that MLX reports might not fit either.
+		need, least := c.fullMemory.Load(), c.ContextLength() <= minServingContext
+		if need > available && (require == llm.RequireFullContext || least) {
 			slog.Info("full context does not fit next to the loaded models", "model", c.modelName, "needs", format.HumanBytes2(need), "available", format.HumanBytes2(available))
 			return nil, llm.ErrLoadRequiredFull
 		}
@@ -510,9 +512,8 @@ func (c *Client) Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.D
 	return c.gpus, nil
 }
 
-// start starts the subprocess. otherModels is how much memory the loaded models use on
-// its GPU.
-func (c *Client) start(otherModels uint64) error {
+// start starts the subprocess on the GPU.
+func (c *Client) start(gpu ml.DeviceInfo) error {
 	// Find a free port
 	port := 0
 	if a, err := net.ResolveTCPAddr("tcp", "localhost:0"); err == nil {
@@ -536,8 +537,12 @@ func (c *Client) start(otherModels uint64) error {
 	}
 
 	// Spawn subprocess: ollama runner --model <name> --port <port>
-	cmd := exec.Command(exe, "runner", "--model", c.modelName, "--port", strconv.Itoa(port), "--ctx-size", strconv.Itoa(c.numCtx), "--other-models", strconv.FormatUint(otherModels, 10), "--parent-pipe")
+	cmd := exec.Command(exe, "runner", "--model", c.modelName, "--port", strconv.Itoa(port), "--ctx-size", strconv.Itoa(c.numCtx), "--other-models", strconv.FormatUint(gpu.LoadedMemory, 10), "--parent-pipe")
 	cmd.Env = os.Environ()
+	if gpu.PinnedMemory > 0 {
+		// Other models make room for the context, but pinned ones stay.
+		setEnv(cmd, "OLLAMA_GPU_OVERHEAD", strconv.FormatUint(envconfig.GpuOverhead()+gpu.PinnedMemory, 10))
+	}
 	loadedLibraryPath, err := mlx.LoadedLibraryPath()
 	if err != nil {
 		return fmt.Errorf("unable to determine loaded MLX library path: %w", err)

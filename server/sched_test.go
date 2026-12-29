@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"runtime"
 	"strconv"
@@ -688,6 +689,53 @@ func TestSchedBusyModelStays(t *testing.T) {
 	}
 }
 
+// A model that a request pinned stays if the next one fits next to it with less context.
+func TestSchedPinnedModelStays(t *testing.T) {
+	const forever = math.MaxInt64 // what a negative keep_alive becomes
+	for _, tt := range []struct {
+		name      string
+		keepAlive []time.Duration // of each request for the first model
+		env       string
+		minVRAM   uint64 // that the second model needs, and 4 GB are free
+		wantStay  bool
+	}{
+		{"pinned", []time.Duration{forever}, "", 3 * format.GigaByte, true},
+		{"pinned later", []time.Duration{time.Hour, forever}, "", 3 * format.GigaByte, true},
+		{"not pinned", []time.Duration{time.Hour}, "", 3 * format.GigaByte, false},
+		{"not pinned anymore", []time.Duration{forever, time.Hour}, "", 3 * format.GigaByte, false},
+		{"all models are kept", nil, "-1", 3 * format.GigaByte, false},
+		{"second model is too large", []time.Duration{forever}, "", 5 * format.GigaByte, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("OLLAMA_KEEP_ALIVE", tt.env)
+			synctest.Test(t, func(t *testing.T) {
+				s, newModel, _ := newFullScheduler(t)
+				first, firstServer := newModel("first")
+				second, secondServer := newModel("second")
+				secondServer.minVRAMSize = tt.minVRAM
+
+				ask := func(m *Model, keepAlive *api.Duration) {
+					t.Helper()
+					ctx, finish := context.WithCancel(t.Context())
+					runner, _ := s.getRunner(ctx, m, api.DefaultOptions(), keepAlive, true, false, nil, false)
+					synctest.Wait()
+					require.Len(t, runner, 1)
+					finish()
+					synctest.Wait()
+				}
+				if tt.keepAlive == nil {
+					ask(first, nil)
+				}
+				for _, d := range tt.keepAlive {
+					ask(first, &api.Duration{Duration: d})
+				}
+				ask(second, nil)
+				require.Equal(t, tt.wantStay, !firstServer.closeCalled.Load())
+			})
+		})
+	}
+}
+
 func TestSchedGetRunner(t *testing.T) {
 	ctx, done := context.WithTimeout(t.Context(), 3*time.Second)
 	defer done()
@@ -1079,9 +1127,12 @@ func TestSchedUpdateFreeSpace(t *testing.T) {
 	s.loaded["b"] = r2
 	s.loadedMu.Unlock()
 
+	r2.pinned.Store(true)
 	s.updateFreeSpace(&ml.SystemInfo{}, gpus)
 	require.Equal(t, uint64(1000-50-125), gpus[0].FreeMemory)
 	require.Equal(t, uint64(2000-50-75), gpus[1].FreeMemory)
+	require.Equal(t, uint64(50+125), gpus[0].LoadedMemory)
+	require.Equal(t, uint64(125), gpus[0].PinnedMemory)
 }
 
 func TestSchedFindRunnerToUnload(t *testing.T) {
@@ -1110,6 +1161,13 @@ func TestSchedFindRunnerToUnload(t *testing.T) {
 	r2.refCount, r2.sessionDuration, r2.expiresAt, r2.modelPath = 0, 5, now, "b"
 	require.Same(t, r2, s.findRunnerToUnload())
 	r2.expiresAt = now.Add(2 * time.Minute)
+	require.Same(t, r1, s.findRunnerToUnload())
+
+	// Pinned ones go last, even if the others are busy.
+	r1.pinned.Store(true)
+	r2.refCount = 1
+	require.Same(t, r2, s.findRunnerToUnload())
+	r2.pinned.Store(true)
 	require.Same(t, r1, s.findRunnerToUnload())
 }
 
@@ -1639,17 +1697,20 @@ func TestSchedLlamaServerEvictsWhenVRAMInsufficient(t *testing.T) {
 }
 
 // An MLX model only knows what its full context needs once it has loaded, so it keeps
-// running while a model on the same GPU makes room.
+// running while a model on the same GPU makes room. It starts over if that one is pinned,
+// because its context has only counted on the memory next to it.
 func TestSchedMLXWaitsForRoom(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
 		needs     uint64
 		loadedOn  string
+		pinned    bool
 		wantEvict bool
 	}{
-		{"both fit", 5 << 30, "0", false},
-		{"both don't fit", 13 << 30, "0", true},
-		{"other GPU", 13 << 30, "1", false},
+		{"both fit", 5 << 30, "0", false, false},
+		{"both don't fit", 13 << 30, "0", false, true},
+		{"next to a pinned model", 13 << 30, "0", true, true},
+		{"other GPU", 13 << 30, "1", false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := InitScheduler(t.Context())
@@ -1658,6 +1719,7 @@ func TestSchedMLXWaitsForRoom(t *testing.T) {
 			}
 			gpus := []ml.DeviceInfo{device("Vulkan", "0"), device("CUDA", "0"), device("CUDA", "1")}
 			other := &runnerRef{llama: &mockLlm{}, gpus: []ml.DeviceID{{Library: "CUDA", ID: tt.loadedOn}}}
+			other.pinned.Store(tt.pinned)
 			s.loaded["other"] = other
 			scenario := newScenarioRequest(t, t.Context(), "mlx", tt.needs, nil, nil)
 			scenario.req.model = &Model{ShortName: "mlx", Config: model.ConfigV2{ModelFormat: "safetensors", Capabilities: []string{"completion"}}}
@@ -1666,10 +1728,14 @@ func TestSchedMLXWaitsForRoom(t *testing.T) {
 			s.activeLoading = scenario.srv
 
 			require.Equal(t, tt.wantEvict, s.load(scenario.req, getSystemInfoFn(), gpus, true))
-			require.False(t, scenario.srv.closeCalled.Load())
+			require.Equal(t, tt.pinned, scenario.srv.closeCalled.Load())
 			if tt.wantEvict {
-				require.Same(t, scenario.srv, s.activeLoading)
 				require.Same(t, other, s.findRunnerToUnload(scenario.req.loadGPUs...))
+				if tt.pinned {
+					require.Nil(t, s.activeLoading)
+					return
+				}
+				require.Same(t, scenario.srv, s.activeLoading)
 				clear(s.loaded)
 				require.False(t, s.load(scenario.req, getSystemInfoFn(), gpus, false))
 			}
@@ -2424,29 +2490,35 @@ func TestSchedRuntimeOOMExpiresLoadedRunners(t *testing.T) {
 }
 
 func TestSchedRuntimeOOMLeavesMoreFree(t *testing.T) {
-	s := InitScheduler(t.Context())
-	gpu := ml.DeviceInfo{DeviceID: ml.DeviceID{Library: "CUDA", ID: "0"}, TotalMemory: 4 << 30, FreeMemory: 4 << 30}
-	scenario := newScenarioRequestWithContext(t, t.Context(), "model", format.GigaByte, nil, nil, 131072)
-	scenario.req.numCtxAuto, scenario.req.opts.NumCtx = true, minAutoContext
-	var reserved []uint64
-	s.newServerFn = func(_ ml.SystemInfo, gpus []ml.DeviceInfo, _ string, _ *gguf.Model, _, _ []string, _ api.Options, _ int, _ llm.LlamaServerConfig) (llm.LlamaServer, error) {
-		reserved = append(reserved, gpus[0].ReservedMemory>>30)
-		return scenario.srv, nil
-	}
-
-	for _, runsOut := range []bool{true, true, true, true, false, false} {
-		require.False(t, s.load(scenario.req, getSystemInfoFn(), []ml.DeviceInfo{gpu}, false))
-		<-scenario.req.successCh
-		for range 5 { // all the requests that were using it fail
-			if runsOut {
-				s.expireRunnersForRuntimeOOM(scenario.req.model, errors.New("cudaMalloc failed: out of memory"))
-			}
+	for _, nextToPinned := range []bool{false, true} {
+		s := InitScheduler(t.Context())
+		gpu := ml.DeviceInfo{DeviceID: ml.DeviceID{Library: "CUDA", ID: "0"}, TotalMemory: 4 << 30, FreeMemory: 4 << 30}
+		scenario := newScenarioRequestWithContext(t, t.Context(), "model", format.GigaByte, nil, nil, 131072)
+		scenario.req.numCtxAuto, scenario.req.opts.NumCtx = true, minAutoContext
+		var reserved []uint64
+		s.newServerFn = func(_ ml.SystemInfo, gpus []ml.DeviceInfo, _ string, _ *gguf.Model, _, _ []string, _ api.Options, _ int, _ llm.LlamaServerConfig) (llm.LlamaServer, error) {
+			reserved = append(reserved, gpus[0].ReservedMemory>>30)
+			return scenario.srv, nil
 		}
-		clear(s.loaded)
+
+		for _, runsOut := range []bool{true, true, true, true, false, false} {
+			if nextToPinned {
+				s.loaded["pinned"] = &runnerRef{llama: &mockLlm{}}
+				s.loaded["pinned"].pinned.Store(true)
+			}
+			require.False(t, s.load(scenario.req, getSystemInfoFn(), []ml.DeviceInfo{gpu}, nextToPinned))
+			<-scenario.req.successCh
+			for range 5 { // all the requests that were using it fail
+				if runsOut {
+					s.expireRunnersForRuntimeOOM(scenario.req.model, errors.New("cudaMalloc failed: out of memory"))
+				}
+			}
+			clear(s.loaded)
+		}
+		// Twice as much after each failure. It starts from scratch once leaving all of the
+		// GPU free didn't help either, and after it was unloaded without running out.
+		require.Equal(t, []uint64{0, 1, 3, 0, 1, 0}, reserved, "next to a pinned model: %t", nextToPinned)
 	}
-	// Twice as much after each failure. It starts from scratch once leaving all of the
-	// GPU free didn't help either, and after it was unloaded without running out.
-	require.Equal(t, []uint64{0, 1, 3, 0, 1, 0}, reserved)
 }
 
 func TestSchedLlamaServerEvictsExistingOnPending(t *testing.T) {
@@ -2487,6 +2559,7 @@ type mockLlm struct {
 	closeRelease      <-chan struct{}
 	closeCalled       atomic.Bool
 	vramSize          uint64
+	minVRAMSize       uint64 // with the least context, if that's shorter
 	totalSize         uint64
 	contextLength     int
 	vramByGPU         map[ml.DeviceID]uint64
@@ -2500,17 +2573,21 @@ func (s *mockLlm) ModelPath() string {
 	return s.modelPath
 }
 
-func (s *mockLlm) Load(ctx context.Context, sytemInfo ml.SystemInfo, gpus []ml.DeviceInfo, requireFull bool) ([]ml.DeviceID, error) {
+func (s *mockLlm) Load(ctx context.Context, sytemInfo ml.SystemInfo, gpus []ml.DeviceInfo, require llm.Requirement) ([]ml.DeviceID, error) {
 	if s.loadErr != nil {
 		return nil, s.loadErr
 	}
-	if requireFull {
+	if require != llm.RequireNothing {
+		size := s.vramSize
+		if require == llm.RequireModel && s.minVRAMSize > 0 {
+			size = s.minVRAMSize
+		}
 		if len(gpus) == 0 {
 			slog.Info("mockLlm.Load CPU based load")
 			return nil, nil
 		}
 		for _, g := range gpus {
-			if g.FreeMemory >= s.vramSize {
+			if g.FreeMemory >= size {
 				return []ml.DeviceID{g.DeviceID}, nil
 			}
 		}

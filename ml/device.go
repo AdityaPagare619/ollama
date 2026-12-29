@@ -53,8 +53,10 @@ type DeviceInfo struct {
 	// OLLAMA_GPU_OVERHEAD and for models it can't see.
 	ReservedMemory uint64 `json:"-"`
 
-	// LoadedMemory is how much of it the loaded models use.
+	// LoadedMemory is how much of it the loaded models use, and PinnedMemory how much
+	// of that is used by pinned ones.
 	LoadedMemory uint64 `json:"-"`
+	PinnedMemory uint64 `json:"-"`
 
 	// FreeMemory is the amount of memory currently available on the device for loading models
 	FreeMemory uint64 `json:"free_memory,omitempty"`

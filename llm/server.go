@@ -56,11 +56,21 @@ func filteredEnvLogValue(key, value string) string {
 	return value
 }
 
+// Requirement is what has to fit in free memory to load a model.
+type Requirement int
+
+const (
+	RequireNothing     Requirement = iota // layers that don't fit run on the CPU
+	RequireModel                          // all layers, with a shorter context if needed
+	RequireFullContext                    // all layers with the full context, or the one that was set
+)
+
 type LlamaServer interface {
 	ModelPath() string
-	// Load starts the model. llama-server is ready to use once it returns, but
-	// for MLX, call WaitUntilRunning next.
-	Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, requireFull bool) ([]ml.DeviceID, error)
+	// Load starts the model, or returns ErrLoadRequiredFull if what's required doesn't
+	// fit. llama-server is ready to use once it returns, but for MLX, call
+	// WaitUntilRunning next.
+	Load(ctx context.Context, systemInfo ml.SystemInfo, gpus []ml.DeviceInfo, require Requirement) ([]ml.DeviceID, error)
 	Ping(ctx context.Context) error
 	WaitUntilRunning(ctx context.Context) error
 	Completion(ctx context.Context, req CompletionRequest, fn func(CompletionResponse)) error

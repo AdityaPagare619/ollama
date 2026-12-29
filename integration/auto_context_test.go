@@ -235,35 +235,37 @@ func runAutoContextSharing(t *testing.T, model string) {
 }
 
 // Apps that take turns between embeddings and chat reload both models each time if
-// the chat model's full context doesn't fit. Setting a context length avoids that.
+// the chat model's full context doesn't fit. Pinning the embedding model or setting a
+// context length avoids that.
 func runAutoContextEmbed(t *testing.T) {
 	chatModel, embedModel := "llama3.2", "all-minilm"
 	ctx, client := autoContextClient(t, chatModel, embedModel)
-	embed := func(options map[string]any) {
-		t.Helper()
-		if _, err := client.Embed(ctx, &api.EmbedRequest{Model: embedModel, Input: "The sky is blue.", Options: options}); err != nil {
-			t.Fatalf("%s: %s", embedModel, err)
+	for _, tt := range []struct {
+		name      string
+		keepAlive *api.Duration // of the embedding model
+		options   map[string]any
+		wantBoth  bool
+	}{
+		{"default", nil, nil, false},
+		{"pinned", &api.Duration{Duration: -1}, nil, true},
+		{"context of 4096", nil, map[string]any{"num_ctx": 4096}, true},
+	} {
+		req := autoContextRequest(chatModel)
+		req.Options = tt.options
+		for range 2 {
+			if _, err := client.Embed(ctx, &api.EmbedRequest{Model: embedModel, Input: "The sky is blue.", KeepAlive: tt.keepAlive, Options: tt.options}); err != nil {
+				t.Fatalf("%s: %s: %s", tt.name, embedModel, err)
+			}
+			checkAutoContext(ctx, t, client, req)
+			m, others := findRunning(ctx, t, client, chatModel)
+			if m == nil || partlyOnCPU(m) {
+				return // too large for this GPU even on its own
+			}
+			if tt.wantBoth && len(others) != 1 {
+				t.Errorf("%s: loaded beside %s: %v, want %s", tt.name, chatModel, others, embedModel)
+			}
 		}
-	}
-	for range 2 {
-		embed(nil)
-		checkAutoContext(ctx, t, client, autoContextRequest(chatModel))
-	}
-
-	req := autoContextRequest(chatModel)
-	req.Options = map[string]any{"num_ctx": 4096}
-	for range 2 {
-		embed(req.Options)
-		if _, err := autoContextReply(ctx, client, req, func() {}); err != nil {
-			t.Fatalf("%s: %s", chatModel, err)
-		}
-		m, others := findRunning(ctx, t, client, chatModel)
-		if m != nil && partlyOnCPU(m) {
-			return // too large for this GPU even on its own
-		}
-		if len(others) != 1 {
-			t.Errorf("loaded beside %s with a context of 4096: %v, want %s", chatModel, others, embedModel)
-		}
+		unloadModels(ctx, t, client)
 	}
 }
 

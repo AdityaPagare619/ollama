@@ -65,7 +65,7 @@ func TestClientUsesFirstSupportedGPU(t *testing.T) {
 	c.memory.Store(10 << 30)
 
 	gpus := []ml.DeviceInfo{amd, nvidia, second}
-	if _, err := c.Load(t.Context(), ml.SystemInfo{}, gpus, true); !errors.Is(err, llm.ErrLoadRequiredFull) {
+	if _, err := c.Load(t.Context(), ml.SystemInfo{}, gpus, llm.RequireFullContext); !errors.Is(err, llm.ErrLoadRequiredFull) {
 		t.Fatalf("only the first NVIDIA GPU is too small, but Load returned %v", err)
 	}
 	for _, gpu := range gpus {
@@ -79,8 +79,9 @@ func TestClientUsesFirstSupportedGPU(t *testing.T) {
 	}
 }
 
-// A running model shares its GPU only if its full context fits next to the others.
-func TestClientLoadChecksFullContext(t *testing.T) {
+// A running model shares its GPU only if its full context fits next to the others, or
+// next to pinned ones, the least that it reports.
+func TestClientLoadChecksContext(t *testing.T) {
 	const gib = 1 << 30
 	for _, tc := range []struct {
 		name       string
@@ -88,28 +89,33 @@ func TestClientLoadChecksFullContext(t *testing.T) {
 		free       uint64 // of 24 GiB, next to 4 GiB of other models and 8 GiB of its own
 		numCtx     int
 		fullMemory uint64
-		want       error
+		fits       int               // context
+		want       []llm.Requirement // what doesn't fit
 	}{
-		{"fits", "CUDA", 12 * gib, 0, 18 * gib, nil},
-		{"doesn't fit", "CUDA", 12 * gib, 0, 21 * gib, llm.ErrLoadRequiredFull},
-		{"other programs use memory too", "CUDA", 6 * gib, 0, 18 * gib, llm.ErrLoadRequiredFull},
-		{"fits on a Mac", "Metal", 20 * gib, 0, 18 * gib, nil},
-		{"doesn't fit on a Mac", "Metal", 20 * gib, 0, 21 * gib, llm.ErrLoadRequiredFull},
-		{"context length is set", "CUDA", 12 * gib, 4096, 21 * gib, nil},
-		{"doesn't know, like embedding models", "CUDA", 12 * gib, 0, 0, nil},
+		{"fits", "CUDA", 12 * gib, 0, 18 * gib, 131072, nil},
+		{"doesn't fit", "CUDA", 12 * gib, 0, 21 * gib, 90000, []llm.Requirement{llm.RequireFullContext}},
+		{"not even the least", "CUDA", 12 * gib, 0, 21 * gib, minServingContext, []llm.Requirement{llm.RequireModel, llm.RequireFullContext}},
+		{"other programs use memory too", "CUDA", 6 * gib, 0, 18 * gib, 90000, []llm.Requirement{llm.RequireFullContext}},
+		{"fits on a Mac", "Metal", 20 * gib, 0, 18 * gib, 131072, nil},
+		{"doesn't fit on a Mac", "Metal", 20 * gib, 0, 21 * gib, 90000, []llm.Requirement{llm.RequireFullContext}},
+		{"context length is set", "CUDA", 12 * gib, 4096, 21 * gib, 4096, nil},
+		{"doesn't know, like embedding models", "CUDA", 12 * gib, 0, 0, 2048, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				json.NewEncoder(w).Encode(statusResponse{Memory: 8 * gib, FullMemory: tc.fullMemory})
+				json.NewEncoder(w).Encode(statusResponse{Memory: 8 * gib, FullMemory: tc.fullMemory, ContextLength: tc.fits})
 			}))
 			defer srv.Close()
 			c := &Client{port: srv.Listener.Addr().(*net.TCPAddr).Port, client: srv.Client(), numCtx: tc.numCtx, cmd: &exec.Cmd{}, done: make(chan struct{})}
 			gpu := ml.DeviceInfo{DeviceID: ml.DeviceID{Library: tc.library, ID: "0"}, TotalMemory: 24 * gib, FreeMemory: tc.free, LoadedMemory: 4 * gib}
-			if _, err := c.Load(t.Context(), ml.SystemInfo{}, []ml.DeviceInfo{gpu}, true); !errors.Is(err, tc.want) {
-				t.Fatalf("got %v, want %v", err, tc.want)
-			}
-			if _, err := c.Load(t.Context(), ml.SystemInfo{}, []ml.DeviceInfo{gpu}, false); err != nil {
-				t.Fatalf("with nothing left to unload: %v", err)
+			for _, require := range []llm.Requirement{llm.RequireFullContext, llm.RequireModel, llm.RequireNothing} {
+				var want error
+				if slices.Contains(tc.want, require) {
+					want = llm.ErrLoadRequiredFull
+				}
+				if _, err := c.Load(t.Context(), ml.SystemInfo{}, []ml.DeviceInfo{gpu}, require); !errors.Is(err, want) {
+					t.Errorf("requirement %d: got %v, want %v", require, err, want)
+				}
 			}
 		})
 	}
