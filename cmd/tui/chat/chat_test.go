@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -461,6 +462,7 @@ func TestApprovalPagingAndBatchScopes(t *testing.T) {
 	if before := view(); !strings.Contains(before, "check this first") || !strings.Contains(before, "PgUp/PgDn") {
 		t.Fatal(before)
 	}
+	p.shown.Store(1) // The first page was written.
 	for range 20 {
 		p.choose(tea.KeyMsg{Type: tea.KeyPgDown})
 	}
@@ -566,7 +568,7 @@ func TestApprovalDetails(t *testing.T) {
 	req.AddToolCall("", "edit", "edit", map[string]any{"path": "example.go", "edits": []any{map[string]any{"old_text": "before", "new_text": "after"}}})
 	req.AddToolCall("", "bash", "bash", map[string]any{"command": "pwd"})
 	req.AddToolCall("", "skill", "skill", map[string]any{"name": "release-notes"})
-	view := stripChatANSI(strings.Join(approvalBody(req, 80), "\n"))
+	view := stripChatANSI(strings.Join(newApprovalPrompt(approvalMsg{req: req}).lines(80, 24), "\n"))
 	for _, want := range []string{"Auto review denied (high risk)", "would replace files", "example.go", "before", "after", "pwd", "release-notes"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("missing %q in %s", want, view)
@@ -1038,6 +1040,49 @@ func TestApprovalInAShortWindow(t *testing.T) {
 		if there && !strings.Contains(text, "make three") && !strings.Contains(text, "PgUp/PgDn") {
 			t.Fatalf("%d rows: nothing says there's more\n%s", rows, text)
 		}
+	}
+}
+
+func TestApprovalAfterReview(t *testing.T) {
+	w := openWindow(t, "tmux", 80, 10)
+	msg := approvalMsg{answer: make(chan agent.Approval, 1)}
+	msg.req.DeniedReview = &agent.ReviewDecision{Outcome: "deny", Risk: "high", Rationale: "Check this first."}
+	msg.req.AddToolCall("1", "bash", "command", map[string]any{"command": "go test"})
+	w.update(msg)
+	w.settle()
+	if page := strings.Join(w.term.text(), "\n"); !strings.Contains(page, "Auto review denied") || !strings.Contains(page, "go test") {
+		t.Fatal(page)
+	}
+	w.resize(80, 6)
+	w.settle()
+	p := w.overlay.approval
+	if p.shown.Load() != 0 {
+		t.Fatal("the review alone started the approval timer")
+	}
+	w.key(tea.KeyMsg{Type: tea.KeyEnd})
+	w.settle()
+	if p.shown.Load() == 0 || !strings.Contains(strings.Join(w.term.text(), "\n"), "go test") {
+		t.Fatal("couldn't page to the command")
+	}
+}
+
+func TestApprovalAfterWriteError(t *testing.T) {
+	w := session{app: "tmux", width: 80, height: 24}.open(t)
+	msg := approvalMsg{answer: make(chan agent.Approval, 1)}
+	msg.req.AddToolCall("1", "bash", "command", map[string]any{"command": "go test"})
+	w.update(msg)
+	r, out := io.Pipe()
+	r.Close()
+	w.screen.out = out
+	w.frame()
+	w.frame() // No changes since the failed write.
+	if w.overlay.approval.shown.Load() != 0 {
+		t.Fatal("counted a failed write as shown")
+	}
+	w.screen.out = w.term
+	w.frame()
+	if w.overlay.approval.shown.Load() == 0 || !strings.Contains(strings.Join(w.term.text(), "\n"), "go test") {
+		t.Fatal("never retried the prompt")
 	}
 }
 

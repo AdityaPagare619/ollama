@@ -40,18 +40,18 @@ func thoughtBlock(text string) block {
 	return block{thought: true, lay: func(width, from int) (rows []rowAt) {
 		for i := from; i < len(lines); i++ {
 			for _, row := range wrapThought(lines[i], width) {
-				rows = append(rows, rowAt{text: row, end: i + 1})
+				rows = append(rows, rowAt{text: row.text, end: i + 1})
 			}
 		}
 		return rows
 	}}
 }
 
-func wrapThought(text string, width int) []string {
-	var rows []string
+func wrapThought(text string, width int) []rowAt {
 	text = strings.TrimSuffix(text, "\r")
-	for _, line := range wrapChatText(tui.TerminalText(text), max(12, width-1)) {
-		rows = append(rows, hint.Render(line))
+	rows := wrapRows(tui.TerminalText(text), max(12, width-1))
+	for i := range rows {
+		rows[i].text = hint.Render(rows[i].text)
 	}
 	return rows
 }

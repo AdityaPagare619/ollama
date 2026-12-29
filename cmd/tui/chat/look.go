@@ -328,9 +328,6 @@ func approvalTarget(call agent.ApprovalToolCall) string {
 
 func approvalBody(req agent.ApprovalRequest, width int) []string {
 	var lines []string
-	if req.DeniedReview != nil {
-		lines = append(reviewLines(req.DeniedReview, width), "")
-	}
 	for i, call := range req.Calls {
 		if i > 0 {
 			lines = append(lines, "")

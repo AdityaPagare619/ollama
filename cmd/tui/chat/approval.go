@@ -46,6 +46,7 @@ type approvalPrompt struct {
 	shown *atomic.Int64 // when the person could first see it there
 
 	detail []string // for a width and a theme: comparing a long file takes a while
+	action int      // first row of the action after any review
 	width  int
 	dark   bool
 }
@@ -151,6 +152,22 @@ func editApprovalSummary(args map[string]any) string {
 	return strings.Join(lines, "\n")
 }
 
+func (p *approvalPrompt) scroll(msg tea.KeyMsg) {
+	if msg.Paste {
+		return
+	}
+	switch msg.Type {
+	case tea.KeyPgUp:
+		p.offset = max(0, p.offset-p.page)
+	case tea.KeyPgDown:
+		p.offset = min(p.maxOffset, p.offset+p.page)
+	case tea.KeyHome, tea.KeyCtrlHome:
+		p.offset = 0
+	case tea.KeyEnd, tea.KeyCtrlEnd:
+		p.offset = p.maxOffset
+	}
+}
+
 func (p *approvalPrompt) choose(msg tea.KeyMsg) *agent.Approval {
 	if msg.Paste {
 		return nil
@@ -161,14 +178,6 @@ func (p *approvalPrompt) choose(msg tea.KeyMsg) *agent.Approval {
 		p.cursor = (p.cursor + count - 1) % count
 	case tea.KeyRight, tea.KeyDown, tea.KeyTab:
 		p.cursor = (p.cursor + 1) % count
-	case tea.KeyPgUp:
-		p.offset = max(0, p.offset-p.page)
-	case tea.KeyPgDown:
-		p.offset = min(p.maxOffset, p.offset+p.page)
-	case tea.KeyHome, tea.KeyCtrlHome:
-		p.offset = 0
-	case tea.KeyEnd, tea.KeyCtrlEnd:
-		p.offset = p.maxOffset
 	case tea.KeyEnter:
 		return &p.choices[p.cursor].decision
 	case tea.KeyRunes:
@@ -184,6 +193,8 @@ func (p *approvalPrompt) choose(msg tea.KeyMsg) *agent.Approval {
 				}
 			}
 		}
+	default:
+		p.scroll(msg)
 	}
 	return nil
 }
@@ -191,7 +202,10 @@ func (p *approvalPrompt) choose(msg tea.KeyMsg) *agent.Approval {
 // lines draws the question. Long details page. A short window leaves out the empty rows and
 // then all choices but the selected one, never the question.
 func (p *approvalPrompt) lines(width, height int) []string {
-	if p.fits = height >= 4; !p.fits {
+	if p.fits = width >= 12 && height >= 4; !p.fits {
+		if width < 12 {
+			return []string{ansi.Truncate("Widen window", width, "…")}
+		}
 		return []string{ansi.Truncate("Make the window taller to answer.", width, "…")}
 	}
 	title := "Trust this folder?"
@@ -199,6 +213,15 @@ func (p *approvalPrompt) lines(width, height int) []string {
 	if p.trustDir == "" {
 		if dark := lipgloss.HasDarkBackground(); p.detail == nil || p.width != width || p.dark != dark {
 			p.detail, p.width, p.dark = approvalBody(p.req, width), width, dark
+			p.action = 0
+			for p.action+1 < len(p.detail) && strings.TrimSpace(ansi.Strip(p.detail[p.action])) == "" {
+				p.action++
+			}
+			if review := p.req.DeniedReview; review != nil {
+				header := append(reviewLines(review, width), "")
+				p.detail = append(header, p.detail...)
+				p.action += len(header)
+			}
 		}
 		title, detail = approvalTitle(p.req), p.detail
 	}
@@ -213,12 +236,14 @@ func (p *approvalPrompt) lines(width, height int) []string {
 		}
 	}
 	room := height - len(body) - len(choices) - 3
-	short := room < 1
+	action := p.action
+	short := room < 1 || action > 0 && room-2 <= action
 	if short {
 		if height < len(body)+len(choices)+2 {
 			choices = choices[p.cursor : p.cursor+1]
 		}
 		if height < len(body)+3 { // The question fills the window, so it pages too.
+			action += len(body)
 			detail, body = append(body, detail...), nil
 		}
 		room = height - len(body) - len(choices) - 1
@@ -233,6 +258,11 @@ func (p *approvalPrompt) lines(width, height int) []string {
 		body = append(body, "")
 	}
 	body = append(body, detail[p.offset:min(len(detail), p.offset+p.page)]...)
+	// A title or a review alone isn't enough to start the approval timer.
+	if p.shown.Load() == 0 && (action >= p.offset+p.page || p.trustDir == "" && action < p.offset) {
+		p.fits = false
+		return append(body, ansi.Truncate(keys("PgUp/PgDn", "to review"), width, "…"))
+	}
 	if !short && room >= p.page+2 {
 		body = append(body, "")
 	}
@@ -281,7 +311,7 @@ func (m *approvalModel) View() string {
 	if m.result != nil {
 		return ""
 	}
-	return strings.Join(m.lines(clamp(m.width-1, 12, defaultWidth), m.height), "\n")
+	return strings.Join(m.lines(clamp(m.width-1, 1, defaultWidth), m.height), "\n")
 }
 
 func (m *approvalModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -293,6 +323,7 @@ func (m *approvalModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		if !m.fits {
+			m.scroll(v)
 			return m, nil
 		}
 		if m.result = m.choose(v); m.result != nil {

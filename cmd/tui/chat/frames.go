@@ -18,6 +18,7 @@ type frameWriter struct {
 	out    io.Writer
 	wake   func()
 	frames chan frame
+	failed bool // read only once the writer is ready again
 
 	mu    sync.Mutex
 	open  bool
@@ -46,10 +47,13 @@ func (w *frameWriter) run() {
 		if frame.bytes == nil { // See drain.
 			continue
 		}
-		if _, err := w.out.Write(frame.bytes); err == nil && frame.shown != nil {
+		n, err := w.out.Write(frame.bytes)
+		ok := err == nil && n == len(frame.bytes)
+		if ok && frame.shown != nil {
 			frame.shown()
 		}
 		w.mu.Lock()
+		w.failed = !ok
 		late := w.late
 		w.busy, w.late = false, false
 		w.mu.Unlock()

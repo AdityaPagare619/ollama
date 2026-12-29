@@ -52,6 +52,7 @@ func openWindow(t *testing.T, app string, width, height int) *window {
 	case "VS Code":
 		w.transcript.splits, w.screen.joins, w.term.xterm = true, true, true
 	case "tmux":
+		w.screen.tmux = true
 		w.term.sticks, w.term.splits = true, true
 	case "iTerm2":
 		w.term.splits = true

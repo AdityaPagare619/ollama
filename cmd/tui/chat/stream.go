@@ -62,6 +62,7 @@ type liveResponse struct {
 	since      time.Time // the last words, or when the word that shows began
 	approvals  map[string]toolApproval
 	lines      []string
+	thoughtEnd []int // where the first rows end in the line of thinking
 	ends       []int // where in the answer the last of those end
 	tall       int   // rows of the live view down to the last of those, if they all show
 	reached    int   // how far down the prompt came
@@ -169,9 +170,10 @@ func (m *transcript) recolor() {
 // reflow lays out what's still being written. Only what fits is needed.
 func (m *transcript) reflow() {
 	width, limit := m.size.text(), m.size.height
-	m.live.lines, m.live.ends = nil, nil
+	m.live.lines, m.live.thoughtEnd, m.live.ends = nil, nil, nil
 	if m.thinking {
-		m.live.lines = m.liveThought(width)
+		rows := m.liveThought(width)
+		m.live.lines, m.live.thoughtEnd = rowTexts(rows), rowEnds(rows)
 	}
 	if m.live.answer.begun {
 		rows := m.live.answer.rows(width, limit)
@@ -208,7 +210,7 @@ func styledRows(text string, width int, style lipgloss.Style) []string {
 
 func (m *transcript) flush(s State) {
 	m.think()
-	m.live.lines, m.live.ends = nil, nil
+	m.live.lines, m.live.thoughtEnd, m.live.ends = nil, nil, nil
 	if answer := m.live.answer.all.String(); answer != "" {
 		if strings.TrimSpace(answer) != "" {
 			m.waiting = false

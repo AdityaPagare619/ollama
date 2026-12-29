@@ -72,7 +72,7 @@ func (m *transcript) layOutReader(l layout) {
 // now is what isn't finished yet.
 func (m *transcript) now(width int) (rows []string) {
 	live := &m.live
-	rows = m.liveThought(width)
+	rows = rowTexts(m.liveThought(width))
 	if live.answer.all.Len() > 0 {
 		if len(rows) > 0 {
 			rows = append(rows, "")

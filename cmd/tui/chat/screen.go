@@ -21,6 +21,9 @@ type screen struct {
 	kitty, focus  bool             // what the terminal is asked for
 	joins         bool             // the live rows are a single line, for VS Code
 	wraps         bool             // the color of a band wraps like text, and every frame asks how wide the window is, for Ghostty
+	tmux          bool             // adjusts the height before wrapping its rows
+	reportsSize   bool             // reports a size with the cursor position
+	track         bool             // confirm the size of a frame that could wrap again
 	ask           func(place bool) // is called when a frame asks something: where the cursor is, or only that
 	title         string           // of the tab
 	raw           func()           // puts the line settings back
@@ -93,6 +96,11 @@ func newScreen(out io.Writer, width, height int, wake func()) *screen {
 // draw hands over a frame: what's waiting, then the live rows. Only call it when
 // the screen is ready. It calls shown, if there is one, when they're on screen.
 func (s *screen) draw(rows []string, shown func()) {
+	if s.failed {
+		// The last frame updated the cache, but not the terminal.
+		s.lost()
+		s.page = nil
+	}
 	if slices.ContainsFunc(s.waiting, func(step step) bool { return step.asks }) {
 		shown = nil // The rows only come with the next frame.
 	}
@@ -105,20 +113,40 @@ func (s *screen) draw(rows []string, shown func()) {
 
 func (s *screen) do(steps ...step) { s.waiting = append(s.waiting, steps...) }
 
-// pushed is how many live rows a window of this size pushes into the scrollback, at
-// least in part. If it was too narrow for them when they were drawn, some were cut, so
-// they don't count.
-func (s *screen) pushed(width, room, drawn int) int {
-	if drawn < s.made {
-		return 0
-	}
-	for len(s.live) > 0 && s.live[len(s.live)-1] == "" { // Empty rows at the end don't push anything.
-		s.live = s.live[:len(s.live)-1]
-	}
-	for i, row := range slices.Backward(s.live) {
-		if room -= rowHeight(row, width); room < 0 {
-			return i + 1
+// keepPushed leaves the first live rows in place if the terminal wrapped them
+// into scrollback. If the frame was clipped when it arrived, we can't count them.
+func (s *screen) keepPushed(t *transcript, width, rows int) int {
+	live := s.live
+	if s.tmux {
+		// tmux shortens the window first. Empty rows below the cursor
+		// still count. A taller window can pull rows back from history.
+		back := min(t.scroll, max(0, rows-s.height))
+		t.scroll -= back
+		n := clamp(t.below+rows-s.height-back, 1, rows)
+		if n > len(s.live) {
+			s.live = append(s.live, make([]string, n-len(s.live))...)
 		}
+		s.live = s.live[:n]
+	} else {
+		for len(s.live) > 0 && s.live[len(s.live)-1] == "" {
+			s.live = s.live[:len(s.live)-1]
+		}
+	}
+	room := rows
+	for i, row := range slices.Backward(s.live) {
+		if room -= rowHeight(row, width); room >= 0 {
+			continue
+		}
+		leave := t.keep(live, i+1)
+		if left := len(s.live); s.tmux && leave >= left {
+			// A long code line stays together. Restore any rows of it
+			// that tmux dropped below the cursor when the window shrank.
+			s.do(step{mode: ansi.CursorDown(rows) + "\r\n"})
+			if leave > left {
+				s.do(step{rows: live[left:leave]})
+			}
+		}
+		return leave
 	}
 	return 0
 }
@@ -341,7 +369,7 @@ func (s *screen) drawLive(b *bytes.Buffer, rows []string) {
 		b.WriteString(mark)
 		s.marked = true
 	}
-	if s.wraps {
+	if s.wraps || s.track {
 		s.ask(false)
 		b.WriteString(askSize)
 	}

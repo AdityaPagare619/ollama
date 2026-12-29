@@ -65,7 +65,7 @@ func (m *chatModel) view() string {
 	case t.page != nil:
 		return t.page.render(l)
 	case m.overlay.approval != nil:
-		return strings.Join(m.overlay.approval.lines(l.text(), l.rows), "\n")
+		return strings.Join(m.overlay.approval.lines(min(l.text(), l.columns), l.rows), "\n")
 	case t.reader != nil:
 		return t.reader.render(l)
 	}

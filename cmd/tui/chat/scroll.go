@@ -226,6 +226,10 @@ func (m *transcript) placed(row int, onText bool) {
 	if m.onText = onText; onText {
 		row++
 	}
+	if !m.exact && m.size.rows-row <= m.rows {
+		// The shell may already have filled the screen.
+		m.scroll = m.size.rows
+	}
 	m.below, m.exact, m.unsure = m.size.rows-row, true, false
 	m.stale = m.stale || (m.resized || m.leftovers()) && m.broken == nil
 }
@@ -258,7 +262,7 @@ func (m *transcript) redraw() {
 	room, resized := m.room(), m.resized
 	m.stale, m.faded = false, false
 	if room == 0 {
-		for m.done > 0 && m.blocks[m.done-1].thought && len(m.blocks[m.done-1].printed) == 0 {
+		for m.done > 0 && m.blocks[m.done-1].thought && !m.blocks[m.done-1].stays && len(m.blocks[m.done-1].printed) == 0 {
 			m.done-- // Nothing is under it, so it can show again.
 		}
 		m.print() // The rest can wait for the terminal to say what's on screen.

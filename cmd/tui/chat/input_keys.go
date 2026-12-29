@@ -31,8 +31,9 @@ type questions struct {
 	last   int64    // when it was asked for the last one
 	at     placeMsg // the last answer, or half of the next one
 	came   bool     // one did since it was asked for the last one
-	width  int      // of the window for the last frame that asked
-	atOnce bool     // It can show several frames at once.
+	width  int      // size of the window for the last frame that asked
+	height int
+	atOnce bool // It can show several frames at once.
 }
 
 // ask is for when the terminal is about to be asked something.
@@ -65,15 +66,17 @@ func (q *questions) placing() bool {
 	return len(q.open) > 0 && recent(q.last)
 }
 
-// drawn is how wide the window was when the terminal drew the last frame, if that asked
-// and the answer is here.
-func (in *keyInput) drawn() (width int, known bool) {
+// drawn reports the size when the terminal drew the last frame that asked.
+func (in *keyInput) drawn() (width, height int) {
 	if in == nil {
-		return 0, false
+		return 0, 0
 	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	return in.width, in.width > 0 && !slices.Contains(in.open, false)
+	if slices.Contains(in.open, false) {
+		return 0, 0
+	}
+	return in.width, in.height
 }
 
 func (in *keyInput) syncs() bool {
@@ -111,7 +114,7 @@ func (in *keyInput) heard(seq string) bool {
 	case seq[len(seq)-1] == 't' && n[0] == 8 && place == 0:
 		in.at.width, in.at.height = n[2], n[1]
 	case seq[len(seq)-1] == 't' && n[0] == 8:
-		in.width, in.open = n[2], in.open[1:]
+		in.width, in.height, in.open = n[2], n[1], in.open[1:]
 	case seq[len(seq)-1] == 'R' && place >= 0:
 		in.at.row, in.at.column, in.came = n[0]-1, n[1]-1, true
 		if in.open = in.open[place+1:]; !slices.Contains(in.open, true) {

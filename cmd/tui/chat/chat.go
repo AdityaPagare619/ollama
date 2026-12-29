@@ -162,6 +162,7 @@ func Run(ctx context.Context, state State, initial []api.Message, exec Execute) 
 		m.screen.focus, m.screen.kitty, m.screen.joins = m.console == nil, m.input.kitty, m.console == nil && vscodeTerminal()
 		m.screen.ask, m.screen.wraps, m.transcript.splits = m.input.ask, os.Getenv("TERM") == "xterm-ghostty", m.screen.joins
 		m.screen.jumps = os.Getenv("TERM_PROGRAM") == "Apple_Terminal" && !multiplexed()
+		m.screen.tmux = os.Getenv("TMUX") != ""
 		go watchTheme(ctx, func() { p.Send(themeMsg{}) })
 	}
 
@@ -456,6 +457,7 @@ func (m *chatModel) draw() (cmd tea.Cmd) {
 		cmd = tea.Batch(cmd, m.asked())
 	}
 	m.screen.do(steps...)
+	m.screen.track = m.screen.reportsSize && t.live.tall > 0 && t.exact
 	var shown func()
 	if p := m.overlay.approval; p != nil && p.shown.Load() == 0 && p.fits {
 		at := p.shown
@@ -482,10 +484,10 @@ func noAnswer(question int) tea.Cmd {
 // resize follows what the terminal did to the live rows when the window changed.
 func (m *chatModel) resize(width, height int) {
 	leave := 0
-	drawn, known := m.input.drawn()
-	if known && (width != m.screen.width || height != m.screen.height) {
-		if rows := m.screen.pushed(width, height, drawn); rows > 0 {
-			leave = m.transcript.keep(m.screen.live, rows)
+	if s := m.screen; width != s.width || height != s.height {
+		w, h := m.input.drawn()
+		if s.wraps && w >= s.made || s.track && w == s.width && h == s.height {
+			leave = s.keepPushed(&m.transcript, width, height)
 		}
 	}
 	if t := &m.transcript; m.screen.jumps && !m.screen.full {
@@ -567,6 +569,8 @@ func (m *chatModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.screen.locate = true
 		}
 	case placeMsg:
+		s := m.screen
+		s.reportsSize = v.width > 0 && !s.kitty && !s.joins && !s.jumps && !s.wraps
 		t, same := &m.transcript, v.width == m.screen.width && v.height == m.screen.height
 		if t.asked && t.given != nil {
 			t.takeBack(v)
@@ -821,6 +825,7 @@ func (m *chatModel) key(k tea.KeyMsg) tea.Cmd {
 	}
 	if m.overlay.approval != nil {
 		if cmd := m.checkSize(); !m.overlay.approval.seen() {
+			m.overlay.approval.scroll(k)
 			return cmd
 		}
 	} else {

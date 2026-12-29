@@ -290,6 +290,21 @@ func (t *terminal) resize(width, height int) {
 		t.resizeXterm(width, height)
 		return
 	}
+	tmux := t.sticks && t.splits
+	if tmux {
+		// tmux changes the height before wrapping, keeping even empty rows.
+		if height < t.height {
+			t.rows = t.rows[:len(t.rows)-min(t.height-height, t.height-1-t.y)]
+			t.y = min(t.y, height-1)
+		} else {
+			back := min(t.top(), height-t.height)
+			t.y += back
+			for range height - t.height - back {
+				t.rows = append(t.rows, t.blank())
+			}
+		}
+		t.height = height
+	}
 	cursor, x := t.top()+t.y, t.x
 	var prompt []termRow
 	if t.rows[cursor].prompt {
@@ -351,7 +366,7 @@ func (t *terminal) resize(width, height int) {
 		start = 0
 	}
 	// Empty rows under the cursor go first.
-	for !anchored && len(rows)-1 > at && len(rows) > start+height && rows[len(rows)-1].empty(t.counts) {
+	for !anchored && !tmux && len(rows)-1 > at && len(rows) > start+height && rows[len(rows)-1].empty(t.counts) {
 		rows = rows[:len(rows)-1]
 	}
 	for len(rows) < start+height {

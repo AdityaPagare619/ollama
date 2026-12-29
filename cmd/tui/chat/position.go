@@ -8,7 +8,8 @@ type position struct {
 	rows   int  // of the live view, as last drawn
 	height int  // rows above the live view, since the start
 	below  int  // rows from its start to the end of the screen, or more
-	exact  bool // it isn't more
+	exact  bool // below is exact
+	scroll int  // estimated rows that can come back when the window grows
 	unsure bool // the window changed, and the terminal hasn't answered since
 	onText bool // The cursor is still on what a redraw left of a line, above that.
 	asked  bool // It's about to. Nothing is drawn until then, so what it says stays true.
@@ -17,10 +18,14 @@ type position struct {
 // moved is for rows printed above the live view, or taken away.
 func (p *position) moved(rows int) {
 	p.height += rows
+	p.scroll += max(0, rows-p.below+1)
 	p.below = max(1, p.below-rows) // The cursor takes one.
 }
 
-func (p *position) drawn(rows int) { p.rows, p.below = rows, max(p.below, rows) }
+func (p *position) drawn(rows int) {
+	p.scroll += max(0, rows-p.below)
+	p.rows, p.below = rows, max(p.below, rows)
+}
 
 // lost is for when nothing above the live view can be touched, or nothing is there.
 func (p *position) lost(screen int) { p.below, p.exact = screen, false }

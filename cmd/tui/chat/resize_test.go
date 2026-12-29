@@ -286,6 +286,43 @@ func TestLateTerminalsPushNothing(t *testing.T) {
 	}
 }
 
+// A single unfinished line can wrap out of the window before the next frame.
+func TestResizeDuringLongLine(t *testing.T) {
+	inColor(t)
+	for _, app := range []string{"tmux", "Ghostty", "iTerm2"} {
+		for _, code := range []bool{false, true} {
+			w := session{app: app, width: 100, height: 24, shell: 3}.open(t)
+			w.do("thoughts")
+			if code {
+				w.write("```go\n" + numbers(0, 30))
+			} else {
+				w.do("think " + numbers(0, 30))
+			}
+			w.settle()
+			w.resize(40, 12)
+			w.settle()
+			if code {
+				w.write(" more\n```\n")
+			} else {
+				w.do("think  more")
+			}
+			w.write("\n\nDone.")
+			w.transcript.finish("", nil, w.state)
+			w.turn = nil
+			w.settle()
+			w.resize(100, 30)
+			w.settle()
+			want := words([]string{"the question", numbers(0, 30), "more", "Done."})
+			for _, rows := range [][]string{w.term.text(), w.transcript.all(w.layout)} {
+				text := ansi.Strip(words(rows))
+				if !strings.Contains(text, want) || strings.Count(text, "q000") != 1 || strings.Count(text, "thequestion") != 1 {
+					t.Fatalf("%s, code %v:\n%s", app, code, strings.Join(rows, "\n"))
+				}
+			}
+		}
+	}
+}
+
 // A thought can come in the middle of an answer. It's kept with the words under it.
 func TestThoughtThatDoesntFit(t *testing.T) {
 	w := openWindow(t, "kitty", 100, 20)

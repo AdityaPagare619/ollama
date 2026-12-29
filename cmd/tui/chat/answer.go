@@ -188,6 +188,7 @@ func (m *transcript) finishBlock(b mdBlock) {
 // many rows that is: the rows of a long word, or of a row in a table, go together.
 func (m *transcript) keep(shown []string, rows int) int {
 	live, ends := &m.live, m.live.ends
+	var kept block
 	if top := live.tall - len(ends); len(ends) > 0 && live.tall > 0 && rows > top {
 		n := min(rows-top, len(ends))
 		for n < len(ends) && ends[n] == ends[n-1] {
@@ -197,10 +198,22 @@ func (m *transcript) keep(shown []string, rows int) int {
 			m.printTo(end)
 			rows = max(rows, top+n)
 		}
+	} else if top := live.tall - len(live.lines); live.tall > 0 && rows > top && len(live.thoughtEnd) > 0 {
+		// Keep only the part that was on those rows. More may have arrived
+		// since the frame that the terminal wrapped.
+		end := live.thoughtEnd[min(rows-top, len(live.thoughtEnd))-1]
+		_, line := blankLines(live.thinking.String())
+		if line = tui.TerminalText(line); end <= len(line) {
+			kept = thoughtBlock(line[:end])
+			kept.gap = m.aboveThought()
+			live.thinking.Reset()
+			live.thinking.WriteString(strings.TrimPrefix(line[end:], " "))
+		}
 	}
 	live.answer.part, live.apart = nil, true
-	live.tall, live.ends = 0, nil
-	m.blocks = slices.Insert(m.blocks, m.done, block{away: slices.Clone(shown[:min(rows, len(shown))])})
+	live.tall, live.thoughtEnd, live.ends = 0, nil, nil
+	kept.away = slices.Clone(shown[:min(rows, len(shown))])
+	m.blocks = slices.Insert(m.blocks, m.done, kept)
 	m.done++
 	for i := range m.blocks[:m.done] {
 		m.blocks[i].stays = true
@@ -525,7 +538,7 @@ func (m *transcript) commitThoughts() {
 }
 
 // liveThought is the line of thinking that's still being written.
-func (m *transcript) liveThought(width int) []string {
+func (m *transcript) liveThought(width int) []rowAt {
 	_, line := blankLines(strings.TrimRight(m.live.thinking.String(), " \t\r\n"))
 	if line == "" {
 		return nil
